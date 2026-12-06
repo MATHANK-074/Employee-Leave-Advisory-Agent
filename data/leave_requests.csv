@@ -1,0 +1,3 @@
+request_id,employee_id,employee_name,leave_type,start_date,end_date,working_days,reason,status,created_at
+REQ-1001,E1044,Liam Carter,Annual,2026-11-02,2026-11-04,3,Family trip,Approved,2026-10-15T09:30:00Z
+REQ-1002,E1042,Aarav Sharma,Annual,2026-12-09,2026-12-11,3,family function,Cancelled,2026-12-06T00:34:58Z

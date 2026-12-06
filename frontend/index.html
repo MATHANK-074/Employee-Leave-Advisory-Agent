@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Employee Leave Advisory Agent · HCL Internship Project 16</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">AI</div>
+        <div>
+          <strong>Leave Advisory</strong>
+          <small>AGENTIC HR ASSISTANT</small>
+        </div>
+      </div>
+
+      <div class="employee-card">
+        <div class="avatar" id="profileAvatar">--</div>
+        <div class="employee-meta">
+          <strong id="profileName">Loading…</strong>
+          <small id="profileMeta">Connecting to API</small>
+        </div>
+        <button class="icon-btn" id="switchEmployeeBtn" type="button" title="Switch employee" aria-label="Switch employee">⇄</button>
+      </div>
+
+      <nav class="nav-list" aria-label="Primary navigation">
+        <button class="nav-item active" data-view="assistant" type="button">
+          <span class="nav-icon">✦</span>
+          <span>AI Assistant</span>
+        </button>
+        <button class="nav-item" data-view="overview" type="button">
+          <span class="nav-icon">⌂</span>
+          <span>Overview</span>
+        </button>
+        <button class="nav-item" data-view="request" type="button">
+          <span class="nav-icon">＋</span>
+          <span>Request Leave</span>
+        </button>
+        <button class="nav-item" data-view="history" type="button">
+          <span class="nav-icon">◷</span>
+          <span>My Requests</span>
+        </button>
+        <button class="nav-item" data-view="policy" type="button">
+          <span class="nav-icon">▤</span>
+          <span>Policy Centre</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pill">
+          <span class="dot" id="healthDot"></span>
+          <div>
+            <strong id="healthText">Checking backend…</strong>
+            <small id="providerText">FastAPI + RAG</small>
+          </div>
+        </div>
+        <p class="disclaimer">Submissions remain <strong>Pending Approval</strong>. Balances are never deducted on submission.</p>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <span class="eyebrow" id="viewEyebrow">AGENTIC WORKSPACE</span>
+          <h1 id="viewTitle">AI Leave Advisory Assistant</h1>
+        </div>
+        <div class="topbar-actions">
+          <div class="quick-balances" id="topbarBalances" aria-label="Current leave balances"></div>
+        </div>
+      </header>
+
+      <!-- 1. AI ASSISTANT (PRIMARY WORKSPACE) -->
+      <section class="view active" id="assistantView">
+        <div class="ai-workspace">
+          <div class="chat-panel card">
+            <div class="panel-header">
+              <div>
+                <h2>Conversational Leave Assistant</h2>
+                <p>Ask policy questions, check balances, calculate working days, or apply for leave.</p>
+              </div>
+              <button class="btn-ghost" id="newSessionBtn" type="button">New session</button>
+            </div>
+
+            <div class="prompt-chips" aria-label="Suggested prompts">
+              <button class="chip-btn" type="button" data-prompt="Check my annual leave balance">Check my annual leave balance</button>
+              <button class="chip-btn" type="button" data-prompt="Can I take leave next week?">Can I take leave next week?</button>
+              <button class="chip-btn" type="button" data-prompt="Explain the sick leave policy">Explain the sick leave policy</button>
+              <button class="chip-btn" type="button" data-prompt="Apply for annual leave">Apply for annual leave</button>
+            </div>
+
+            <div class="chat-messages" id="chatMessages" aria-live="polite">
+              <div class="msg assistant">
+                <div class="msg-role">AI Leave Assistant</div>
+                <div class="msg-body">
+                  Hello! I am your Employee Leave Advisory Agent. I can retrieve company leave policies, check your actual leave balance, calculate working days excluding weekends and holidays, and prepare eligible leave requests for your confirmation.
+                </div>
+              </div>
+            </div>
+
+            <div class="confirm-banner hidden" id="chatConfirmBanner">
+              <div>
+                <strong>Confirmation Required</strong>
+                <p id="chatConfirmSummary">Review the eligibility details before submitting your request as Pending Approval.</p>
+              </div>
+              <div class="confirm-actions">
+                <button class="btn-primary" id="chatConfirmBtn" type="button">Confirm &amp; Submit</button>
+                <button class="btn-secondary" id="chatCancelBtn" type="button">Cancel</button>
+              </div>
+            </div>
+
+            <form class="chat-form" id="chatForm">
+              <label class="sr-only" for="chatInput">Message the AI Leave Assistant</label>
+              <input id="chatInput" type="text" placeholder="Ask about leave policy, balances, or dates (e.g., I want annual leave from 14 December to 18 December. My ID is E1042.)" required autocomplete="off">
+              <button class="btn-primary" id="chatSendBtn" type="submit">Send</button>
+            </form>
+          </div>
+
+          <aside class="inspector-column">
+            <div class="card activity-card">
+              <div class="panel-header compact">
+                <div>
+                  <h3>Agent Activity</h3>
+                  <p id="activitySubtitle">Waiting for your request</p>
+                </div>
+                <span class="intent-tag hidden" id="intentTag"></span>
+              </div>
+              <ol class="activity-list" id="activityList">
+                <li data-step="understand"><span class="step-dot"></span><span>Understanding request</span></li>
+                <li data-step="policy"><span class="step-dot"></span><span>Retrieving leave policy</span></li>
+                <li data-step="balance"><span class="step-dot"></span><span>Looking up employee balance</span></li>
+                <li data-step="days"><span class="step-dot"></span><span>Calculating working days</span></li>
+                <li data-step="eligibility"><span class="step-dot"></span><span>Checking eligibility</span></li>
+                <li data-step="recommend"><span class="step-dot"></span><span>Preparing recommendation</span></li>
+                <li data-step="confirm"><span class="step-dot"></span><span>Waiting for confirmation</span></li>
+                <li data-step="save"><span class="step-dot"></span><span>Saving request</span></li>
+              </ol>
+            </div>
+
+            <div class="card results-card">
+              <div class="panel-header compact">
+                <div>
+                  <h3>Tool Results &amp; Sources</h3>
+                  <p>Live outputs from backend Python tools</p>
+                </div>
+              </div>
+              <div id="toolResultsBody" class="tool-results-empty">
+                Send a message to inspect real-time employee lookups, working-day breakdowns, eligibility checks, and policy citations.
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- 2. OVERVIEW -->
+      <section class="view" id="overviewView">
+        <div class="section-head">
+          <div>
+            <h2>Leave Balances</h2>
+            <p>Live balances retrieved from employee records</p>
+          </div>
+          <button class="btn-primary" data-go="assistant" type="button">Ask AI Assistant →</button>
+        </div>
+        <div class="balance-grid" id="balanceGrid">
+          <div class="loading-box">Loading leave balances…</div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="section-head compact">
+            <div>
+              <h3>Recent Leave Requests</h3>
+              <p>Latest submissions and approval statuses</p>
+            </div>
+            <button class="btn-link" data-go="history" type="button">View all →</button>
+          </div>
+          <div id="overviewRequests" class="request-list">
+            <div class="loading-box">Loading requests…</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. REQUEST LEAVE -->
+      <section class="view" id="requestView">
+        <div class="two-col">
+          <form class="card form-card" id="leaveForm">
+            <h2>Check Eligibility &amp; Request Leave</h2>
+            <p class="muted">Calculates working days excluding weekends and location holidays before asking for confirmation.</p>
+            <label>Leave Type
+              <select id="leaveType">
+                <option value="Annual">Annual</option>
+                <option value="Sick">Sick</option>
+                <option value="Casual">Casual</option>
+                <option value="Parental">Parental</option>
+                <option value="Unpaid">Unpaid</option>
+              </select>
+            </label>
+            <div class="date-grid">
+              <label>Start Date <input type="date" id="startDate" required></label>
+              <label>End Date <input type="date" id="endDate" required></label>
+            </div>
+            <label>Reason (Optional)
+              <textarea id="reason" rows="3" placeholder="Brief reason for your manager…"></textarea>
+            </label>
+            <button class="btn-primary full" type="submit">Check Eligibility</button>
+            <div id="eligibilityResult" class="result-box hidden"></div>
+          </form>
+
+          <div class="card info-card">
+            <h3>Submission Safeguards</h3>
+            <ul>
+              <li>Weekends and office-location public holidays are excluded automatically.</li>
+              <li>Pending requests reserve days against your balance to prevent over-booking.</li>
+              <li>Requests are saved only after explicit confirmation, with status <strong>Pending Approval</strong>.</li>
+              <li>Leave balances are never deducted at submission time.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. MY REQUESTS -->
+      <section class="view" id="historyView">
+        <div class="section-head">
+          <div>
+            <h2>My Leave Requests</h2>
+            <p>All submitted requests for the selected employee</p>
+          </div>
+          <button class="btn-primary" data-go="request" type="button">New Request ＋</button>
+        </div>
+        <div class="card table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Request ID</th>
+                <th>Leave Type</th>
+                <th>Dates</th>
+                <th>Working Days</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="historyTable"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 5. POLICY CENTRE -->
+      <section class="view" id="policyView">
+        <div class="section-head">
+          <div>
+            <h2>Policy Centre</h2>
+            <p>Search the leave policy knowledge base with section citations</p>
+          </div>
+        </div>
+        <div class="search-bar">
+          <label class="sr-only" for="policyQuery">Search leave policy</label>
+          <input id="policyQuery" type="text" placeholder="Search e.g. annual leave notice period, sick leave, insufficient balance…">
+          <button class="btn-primary" id="policySearchBtn" type="button">Search</button>
+        </div>
+        <div id="policyResults" class="policy-list">
+          <div class="card empty-state">Enter a policy topic above to retrieve relevant handbook sections and relevance scores.</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Employee Switcher Modal -->
+  <div class="modal hidden" id="employeeModal" role="dialog" aria-modal="true" aria-labelledby="empModalTitle">
+    <div class="modal-card">
+      <button class="modal-close" id="closeEmployeeModal" type="button" aria-label="Close">×</button>
+      <span class="eyebrow">EMPLOYEE DIRECTORY</span>
+      <h2 id="empModalTitle">Switch Employee</h2>
+      <p class="muted">Loaded directly from backend employee records.</p>
+      <div id="employeeOptions" class="employee-options"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
