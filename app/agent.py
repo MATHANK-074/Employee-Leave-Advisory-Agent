@@ -48,6 +48,12 @@ _WEEKDAYS = {
     "sunday": 6, "sun": 6,
 }
 
+_WORD_NUMBERS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "fifteen": 15,
+}
+
 _CONFIRM_PHRASES = {
     "yes", "y", "confirm", "confirmed", "i confirm", "yes confirm",
     "yes, confirm", "yes please", "proceed", "go ahead", "approve submission",
@@ -231,6 +237,10 @@ class LeaveAdvisoryAgent:
             "reason": None,
             "available_days_mentioned": None,
             "needed_days_mentioned": None,
+            "requested_duration": None,
+            "duration_unit": None,
+            "month_label": None,
+            "is_month_query": False,
         }
 
         # Employee ID (e.g., E1042)
@@ -255,6 +265,12 @@ class LeaveAdvisoryAgent:
                 entities["leave_type"] = "Annual"
             elif re.search(r"\b(maternity|paternity)\b", lowered):
                 entities["leave_type"] = "Parental"
+            elif re.search(r"\b(fever|unwell|not\s+feeling\s+well|sick|ill|cold|flu|headache)\b", lowered):
+                entities["leave_type"] = "Sick"
+            elif re.search(r"\b(doctor|medical|advised|fever|unwell|not\s+feeling\s+well)\b", lowered) and re.search(
+                r"\b(days?|weeks?|take)\b", lowered
+            ):
+                entities["leave_type"] = "Sick"
 
         # Location (if explicitly stated)
         for loc in ("Bangalore", "London", "New York"):
@@ -269,8 +285,21 @@ class LeaveAdvisoryAgent:
             entities["available_days_mentioned"] = int(avail_match.group(1))
             entities["needed_days_mentioned"] = int(need_match.group(1))
 
-        # Dates extraction
+        # Duration extraction ("4 days", "four days", "4 working days", "one week", "3 days of sick leave")
+        req_dur, dur_unit = self._extract_duration(lowered)
+        entities["requested_duration"] = req_dur
+        entities["duration_unit"] = dur_unit
+
+        # Dates extraction (explicit dates first, then month-level queries like "this month", "December", "January 2027")
         start_date, end_date, date_err = self._extract_dates(text)
+        if not start_date and not date_err:
+            m_start, m_end, m_label = self._extract_month_range(text)
+            if m_start and m_end:
+                start_date, end_date = m_start, m_end
+                entities["month_label"] = m_label
+                entities["is_month_query"] = True
+        if start_date and end_date == start_date and req_dur and req_dur > 1:
+            end_date = None
         entities["start_date"] = start_date
         entities["end_date"] = end_date
         entities["invalid_date_error"] = date_err
@@ -283,6 +312,112 @@ class LeaveAdvisoryAgent:
             entities["reason"] = reason_match.group(1).strip()
 
         return entities
+
+    @staticmethod
+    def _extract_duration(lowered: str) -> tuple[int | None, str | None]:
+        """Extract requested leave duration and optional unit without confusing balance numbers."""
+        # Standalone unit clarification reply (e.g. "working days" or "calendar days")
+        if re.search(r"\bworking\s+days?\b", lowered) and not re.search(r"\b\d+\b", lowered):
+            unit_only = "working_days"
+        elif re.search(r"\bcalendar\s+days?\b", lowered) and not re.search(r"\b\d+\b", lowered):
+            unit_only = "calendar_days"
+        else:
+            unit_only = None
+
+        # Ignore numbers describing balance or entitlement ("have only 2 days available", "entitled to 18 days")
+        if re.search(r"\b(available|remaining|balance|entitled|entitlement)\b", lowered) and not re.search(
+            r"\b(apply|need|take|want|request|for)\b", lowered
+        ):
+            return None, unit_only
+
+        # Week expressions: "one week", "1 week", "two weeks"
+        week_match = re.search(r"\b(\d+|one|two|three|four)\s+weeks?\b", lowered)
+        if week_match:
+            raw_num = week_match.group(1)
+            weeks = int(raw_num) if raw_num.isdigit() else _WORD_NUMBERS.get(raw_num, 1)
+            return weeks * 5, "working_days"
+
+        # Day expressions: "4 working days", "5 consecutive days", "next 5 days", "four days", "from tomorrow for 3 days"
+        num_pattern = r"(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen)"
+        day_match = re.search(
+            rf"\b{num_pattern}\s+(?:(working|business|calendar|consecutive|continuous)\s+)?days?(?:\s+off|\s+of\s+[a-z]+\s+leave)?\b",
+            lowered,
+        )
+        if day_match:
+            # Ensure we didn't match an available-balance clause like "have only 2 days available"
+            prefix = lowered[: day_match.start()]
+            if not re.search(r"\b(only|have|available|balance|entitled)\s*$", prefix.strip()):
+                raw_num = day_match.group(1)
+                count = int(raw_num) if raw_num.isdigit() else _WORD_NUMBERS.get(raw_num, 0)
+                if count > 0:
+                    unit_raw = day_match.group(2)
+                    if unit_raw in {"working", "business"}:
+                        return count, "working_days"
+                    if unit_raw == "calendar":
+                        return count, "calendar_days"
+                    return count, None
+
+        return None, unit_only
+
+    def _extract_month_range(self, text: str) -> tuple[str | None, str | None, str | None]:
+        """Extract first and last ISO dates for month-level queries ('this month', 'December', 'January 2027')."""
+        today = self._today()
+        lowered = text.lower()
+
+        if re.search(r"\b(this|current)\s+month\b", lowered):
+            last_day = calendar.monthrange(today.year, today.month)[1]
+            return (
+                date(today.year, today.month, 1).isoformat(),
+                date(today.year, today.month, last_day).isoformat(),
+                date(today.year, today.month, 1).strftime("%B %Y"),
+            )
+
+        if re.search(r"\bnext\s+month\b", lowered):
+            year = today.year + (1 if today.month == 12 else 0)
+            month = 1 if today.month == 12 else today.month + 1
+            last_day = calendar.monthrange(year, month)[1]
+            return (
+                date(year, month, 1).isoformat(),
+                date(year, month, last_day).isoformat(),
+                date(year, month, 1).strftime("%B %Y"),
+            )
+
+        # Standalone or "in <Month> [YYYY]" / "<Month> holidays" (only when no day number is attached)
+        month_names = "|".join(_MONTHS.keys())
+        m_match = re.search(rf"\b({month_names})(?:\s+(\d{{4}}))?\b", lowered)
+        if m_match and not re.search(rf"\b\d{{1,2}}\s+(?:{month_names})\b|\b(?:{month_names})\s+\d{{1,2}}\b", lowered):
+            month = _MONTHS[m_match.group(1).lower()]
+            year = int(m_match.group(2)) if m_match.group(2) else today.year
+            last_day = calendar.monthrange(year, month)[1]
+            return (
+                date(year, month, 1).isoformat(),
+                date(year, month, last_day).isoformat(),
+                date(year, month, 1).strftime("%B %Y"),
+            )
+
+        return None, None, None
+
+    @staticmethod
+    def _compute_end_date_from_duration(
+        start_date_iso: str,
+        duration: int,
+        unit: str,
+        holidays: list[dict[str, str]] | None = None,
+    ) -> str:
+        """Compute inclusive end_date from start_date, duration, unit, and holidays."""
+        start_dt = date.fromisoformat(start_date_iso)
+        if unit == "calendar_days":
+            return (start_dt + timedelta(days=duration - 1)).isoformat()
+
+        holiday_dates = {h["date"] for h in (holidays or []) if "date" in h}
+        counted = 0
+        current = start_dt
+        while True:
+            if current.weekday() < 5 and current.isoformat() not in holiday_dates:
+                counted += 1
+                if counted >= duration:
+                    return current.isoformat()
+            current += timedelta(days=1)
 
     def _extract_dates(self, text: str) -> tuple[str | None, str | None, str | None]:
         today = self._today()
@@ -302,16 +437,22 @@ class LeaveAdvisoryAgent:
                 return None, None, f"Start date ({parsed[0].isoformat()}) cannot be after end date ({parsed[1].isoformat()})."
             return parsed[0].isoformat(), parsed[1].isoformat(), None
 
-        # 1b. Numeric DD-MM-YYYY or DD/MM/YYYY dates: "7-12-2026 to 10-12-2026"
-        dmy_num_matches = re.findall(r"\b(\d{1,2})[-/](\d{1,2})[-/](\d{4})\b", text)
+        # 1b. Numeric DD.MM.YYYY, DD-MM-YYYY, or DD/MM/YYYY dates: "7.12.2026 to 12.12.2026"
+        dmy_num_matches = re.findall(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b", text)
         if dmy_num_matches:
             parsed_num: list[date] = []
             for d_str, m_str, y_str in dmy_num_matches[:2]:
-                day, month, year = int(d_str), int(m_str), int(y_str)
+                first, second, year = int(d_str), int(m_str), int(y_str)
+                if second > 12 and first <= 12:
+                    return (
+                        None,
+                        None,
+                        f"Date '{d_str}.{m_str}.{y_str}' looks like MM/DD/YYYY. Please use DD.MM.YYYY, DD-MM-YYYY, YYYY-MM-DD, or a month name (e.g., 7 December 2026).",
+                    )
                 try:
-                    parsed_num.append(date(year, month, day))
+                    parsed_num.append(date(year, second, first))
                 except ValueError:
-                    return None, None, f"Invalid calendar date '{d_str}-{m_str}-{y_str}'."
+                    return None, None, f"Invalid calendar date '{d_str}.{m_str}.{y_str}'."
             if len(parsed_num) == 1:
                 return parsed_num[0].isoformat(), parsed_num[0].isoformat(), None
             if parsed_num[0] > parsed_num[1]:
@@ -389,6 +530,14 @@ class LeaveAdvisoryAgent:
             tmr = today + timedelta(days=1)
             return tmr.isoformat(), tmr.isoformat(), None
 
+        # 5. Incomplete numeric range without month/year (e.g., "from 7 to 12")
+        if re.search(r"\bfrom\s+\d{1,2}\s+to\s+\d{1,2}\b", lowered_text):
+            return (
+                None,
+                None,
+                "Please include the month and year for your dates (for example, '7 December 2026 to 12 December 2026' or '07.12.2026 to 12.12.2026').",
+            )
+
         return None, None, None
 
     def _classify_intent(self, text: str, entities: dict[str, Any], memory: SessionMemory) -> str:
@@ -400,25 +549,45 @@ class LeaveAdvisoryAgent:
 
         has_new_request_details = any(
             entities.get(key) is not None
-            for key in ("employee_id", "leave_type", "start_date", "end_date", "location")
+            for key in ("employee_id", "leave_type", "start_date", "end_date", "location", "requested_duration", "duration_unit")
+        )
+        has_valid_pending_confirmation = (
+            memory.confirmation_status == "pending"
+            and bool(memory.employee_id)
+            and bool(memory.leave_type)
+            and bool(memory.start_date)
+            and bool(memory.end_date)
+            and memory.last_calculation is not None
+            and memory.last_eligibility is not None
+            and bool(memory.last_eligibility.get("eligible"))
         )
 
-        # Explicit confirmation / cancellation when awaiting confirmation
-        if memory.confirmation_status == "pending" and not has_new_request_details:
-            has_negation = bool(
-                re.search(r"\b(not|no|never|cancel|stop|abort|don't|do not)\b", cleaned)
-            )
-            has_confirm_word = bool(
-                re.search(r"\b(yes|confirm|confirmed|proceed)\b", cleaned)
-            )
-            if cleaned in _CONFIRM_PHRASES or (has_confirm_word and not has_negation):
+        # 1. Explicit confirmation / cancellation
+        has_negation = bool(
+            re.search(r"\b(not|no|never|cancel|stop|abort|don't|do not)\b", cleaned)
+        )
+        has_confirm_word = bool(
+            re.search(r"\b(yes|confirm|confirmed|proceed)\b", cleaned)
+        )
+        is_explicit_confirm_phrase = (
+            cleaned in _CONFIRM_PHRASES
+            or (has_confirm_word and not has_negation and not any(w in lowered for w in ["policy", "rule", "how", "what"]))
+        )
+        if not has_new_request_details:
+            if has_valid_pending_confirmation and is_explicit_confirm_phrase:
                 return "confirm_submission"
-            if cleaned in _CANCEL_PHRASES:
+            if memory.confirmation_status == "pending" and (cleaned in _CANCEL_PHRASES or has_negation):
                 return "cancel_submission"
+            if (
+                re.search(r"\bconfirm\b", cleaned)
+                and not has_negation
+                and not any(w in lowered for w in ["policy", "rule", "how", "what"])
+            ):
+                return "confirm_without_pending"
 
         # Explicit submit command (e.g., "Submit my leave request.")
         if any(p in lowered for p in ["submit my leave", "submit leave", "submit the request", "submit request"]):
-            return "submit_request"
+            return "confirm_submission" if has_valid_pending_confirmation else "confirm_without_pending"
 
         # Insufficient balance scenario stated directly
         if (
@@ -428,30 +597,116 @@ class LeaveAdvisoryAgent:
         ) or ("insufficient" in lowered or "not enough" in lowered or "shortfall" in lowered):
             return "insufficient_balance"
 
-        # Working days calculation question
-        if any(p in lowered for p in ["how many working days", "working days from", "calculate working days", "how many days from"]):
-            return "leave_calculation"
-
-        # Balance question
-        if any(p in lowered for p in ["balance", "how many", "remaining", "days do i have", "days left"]) and not (
-            entities["start_date"] and entities["end_date"]
-        ):
-            return "balance_question"
-
-        # Leave application / request
-        if (
-            any(p in lowered for p in ["i want", "apply for", "request leave", "book leave", "take leave", "need leave"])
-            or (entities["start_date"] and entities["end_date"] and (entities["leave_type"] or memory.leave_type))
+        # 2. Explicit leave application intent (natural phrases + imperfect grammar)
+        is_leave_app_phrase = bool(
+            re.search(
+                r"\b("
+                r"i\s+(?:am|m)\s+(?:on\s+)?leave|"
+                r"need\s+(?:a\s+|some\s+)?leave|"
+                r"want\s+(?:to\s+(?:take|apply|book|request)\s+)?(?:a\s+)?(?:[a-z]+\s+)?leave|"
+                r"apply\s+(?:for\s+)?(?:a\s+)?(?:[a-z]+\s+)?leave|"
+                r"request\s+(?:a\s+)?(?:[a-z]+\s+)?leave|"
+                r"book\s+(?:a\s+)?(?:[a-z]+\s+)?leave|"
+                r"take\s+(?:a\s+)?(?:[a-z]+\s+)?leave|"
+                r"apply\s+for\s+(?:it|this|that)|"
+                r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+days?\s+off|"
+                r"days?\s+off"
+                r")\b",
+                lowered,
+            )
+        )
+        is_policy_question_words = any(
+            p in lowered
+            for p in [
+                "policy",
+                "rule",
+                "entitled",
+                "entitlement",
+                "carry forward",
+                "notice period",
+                "allowed",
+                "what is",
+                "explain",
+                "at once",
+                "at a time",
+                "maximum",
+                "max days",
+                "duration limit",
+                "how many days can i take",
+            ]
+        ) or (
+            any(w in lowered for w in ["continuous", "continuously", "consecutive"])
+            and not is_leave_app_phrase
+        )
+        if not is_policy_question_words and (
+            is_leave_app_phrase
+            or (entities["leave_type"] and entities["requested_duration"] is not None)
+            or (entities["leave_type"] and re.search(r"\bfor\s+(?:\d+|one|two|three|four|five)\s+day", lowered))
+            or (entities["start_date"] and entities["end_date"] and (entities["leave_type"] or memory.pending_intent == "leave_application"))
         ):
             return "leave_application"
 
-        # Policy question
-        if any(p in lowered for p in ["policy", "rule", "entitled", "entitlement", "carry forward", "notice period", "allowed", "what is"]):
+        # 3. Explicit policy questions (including continuous / consecutive duration questions)
+        if is_policy_question_words:
             return "policy_question"
 
-        # Follow-up providing only missing info (e.g., "My ID is E1042", "7-12-2026 to 10-12-2026", or "Annual leave")
+        # 4. Working days / holiday / monthly calculation questions (must run BEFORE balance_question)
+        is_unit_reply = (
+            lowered.strip(" .!?") in {"working days", "working day", "calendar days", "calendar day"}
+            and memory.pending_intent == "leave_application"
+        )
+        is_holiday_or_workday_q = bool(
+            not is_unit_reply
+            and re.search(r"\b(working\s+days?|holidays?|weekdays?)\b", lowered)
+            and not any(w in lowered for w in ["balance", "remaining", "days left", "entitled", "policy"])
+        )
+        if (
+            is_holiday_or_workday_q
+            or any(
+                p in lowered
+                for p in [
+                    "how many working days",
+                    "working days from",
+                    "calculate working days",
+                    "how many days from",
+                    "working days between",
+                ]
+            )
+            or (
+                entities["start_date"]
+                and entities["end_date"]
+                and not entities["leave_type"]
+                and not is_leave_app_phrase
+                and memory.pending_intent != "leave_application"
+                and memory.confirmation_status != "pending"
+                and not any(w in lowered for w in ["change", "switch", "instead", "update"])
+            )
+        ):
+            return "leave_calculation"
+
+        # 5. Balance question ("How many leaves do I have?", "How much annual leave is remaining?")
+        if any(
+            p in lowered
+            for p in [
+                "balance",
+                "how many",
+                "how much",
+                "remaining",
+                "days do i have",
+                "leaves do i have",
+                "days left",
+            ]
+        ) and not (entities["start_date"] and entities["end_date"]):
+            return "balance_question"
+
+        # 6. Follow-up providing only missing info (e.g., "My ID is E1042", "7-12-2026 to 10-12-2026", "working days", or "Annual leave")
         if memory.pending_intent and (
-            entities["employee_id"] or entities["leave_type"] or entities["start_date"] or entities["location"]
+            entities["employee_id"]
+            or entities["leave_type"]
+            or entities["start_date"]
+            or entities["location"]
+            or entities["requested_duration"]
+            or entities["duration_unit"]
         ):
             return memory.pending_intent
 
@@ -477,8 +732,25 @@ class LeaveAdvisoryAgent:
             memory.update_employee(entities["employee_id"])
         if entities["leave_type"]:
             memory.update_leave_type(entities["leave_type"])
+        if memory.confirmation_status == "submitted" and intent == "leave_application" and not entities["start_date"]:
+            memory.start_date = None
+            memory.end_date = None
+            memory.invalidate_calculations()
+        if entities["requested_duration"] is not None or entities["duration_unit"] is not None:
+            memory.update_duration(entities["requested_duration"], entities["duration_unit"])
+            if entities["requested_duration"] and entities["requested_duration"] > 1 and not entities["end_date"]:
+                memory.end_date = None
+                memory.invalidate_calculations()
         if entities["start_date"] or entities["end_date"]:
-            memory.update_dates(entities["start_date"], entities["end_date"])
+            s_date = entities["start_date"]
+            e_date = entities["end_date"]
+            if s_date and e_date == s_date and memory.requested_duration and memory.requested_duration > 1:
+                e_date = None
+            memory.update_dates(s_date, e_date)
+        elif intent == "leave_application" and memory.confirmation_status == "pending" and (
+            entities["requested_duration"] is not None or entities["leave_type"] is not None
+        ):
+            memory.invalidate_calculations()
         if entities["location"]:
             if intent == "leave_calculation" or (intent != "balance_question" and not memory.location):
                 memory.location = entities["location"]
@@ -504,6 +776,27 @@ class LeaveAdvisoryAgent:
 
     def _node_submission_guard(self, state: AgentState, memory: SessionMemory) -> dict[str, Any]:
         """Submission Guard Agent: enforce explicit confirmation and idempotent duplicate-safe saving."""
+        elig = memory.last_eligibility or {}
+        matches_checked = (
+            memory.confirmation_status == "pending"
+            and elig.get("eligible") is True
+            and elig.get("employee_id") == memory.employee_id
+            and elig.get("leave_type") == memory.leave_type
+            and (elig.get("calculation") or {}).get("start_date") == memory.start_date
+            and (elig.get("calculation") or {}).get("end_date") == memory.end_date
+        )
+        if not matches_checked:
+            res = {
+                "tool": "save_leave_request",
+                "ok": False,
+                "saved": False,
+                "status": "Confirmation Required",
+                "error": "I don't have a leave request awaiting confirmation yet. Please provide your leave dates so I can check eligibility first.",
+            }
+            state.tool_results["save_leave_request"] = res
+            state.add_trace("SubmissionGuardAgent", "blocked", "no valid pending confirmation")
+            return res
+
         save_res = self.tools["save_leave_request"](
             employee_id=memory.employee_id,
             leave_type=memory.leave_type,
@@ -584,11 +877,25 @@ class LeaveAdvisoryAgent:
             else:
                 policy_references = rag_res["results"]
                 top = policy_references[0]
-                msg = (
-                    f"According to **{top['document_name']}** ({top['section_name']}):\n\n"
-                    f"{top['content']}\n\n"
-                    f"Source: `{top['source_reference']}` (relevance: {top['relevance_score']})."
+                is_continuous_q = any(
+                    w in message.lower()
+                    for w in ["continuous", "continuously", "consecutive", "at once", "at a time", "maximum", "max days", "duration limit"]
                 )
+                if is_continuous_q and "annual" in top["section_name"].lower():
+                    msg = (
+                        f"According to **{top['document_name']}** ({top['section_name']}):\n\n"
+                        f"- **Annual entitlement:** 18 working days per calendar year (accrued at 1.5 days/month).\n"
+                        f"- **Advance notice:** Requests of 3 or more working days require at least 3 calendar days' notice.\n"
+                        f"- **Maximum consecutive duration:** The Annual Leave Policy **does not specify a maximum consecutive-day limit**. "
+                        f"Please check with HR or your manager if you plan an extended continuous absence.\n\n"
+                        f"Source: `{top['source_reference']}` (relevance: {top['relevance_score']})."
+                    )
+                else:
+                    msg = (
+                        f"According to **{top['document_name']}** ({top['section_name']}):\n\n"
+                        f"{top['content']}\n\n"
+                        f"Source: `{top['source_reference']}` (relevance: {top['relevance_score']})."
+                    )
 
             response = self._build_response(
                 message=msg,
@@ -690,18 +997,33 @@ class LeaveAdvisoryAgent:
                 return self._finish_invalid(calc_res["error"], memory, tool_results, actions_taken)
 
             memory.last_calculation = calc_res
-            excluded_wknd = ", ".join(calc_res["excluded_weekends"]) or "None"
+            total_weekdays = calc_res["total_calendar_days"] - len(calc_res["excluded_weekends"])
+            excluded_wknd_count = len(calc_res["excluded_weekends"])
             excluded_hols = (
                 ", ".join(f"{h['date']} ({h['name']})" for h in calc_res["excluded_holidays"])
                 or "None"
             )
+            # Check if any location holiday in this range fell on a weekend (not double-counted)
+            weekend_set = set(calc_res["excluded_weekends"])
+            weekend_hols = [
+                f"{h['date']} ({h['name']})"
+                for h in hol_res.get("holidays", [])
+                if calc_res["start_date"] <= h["date"] <= calc_res["end_date"] and h["date"] in weekend_set
+            ]
+            weekend_hol_note = (
+                f"\n- Holidays falling on a weekend (already excluded, not double-counted): {', '.join(weekend_hols)}"
+                if weekend_hols
+                else ""
+            )
+            period_label = entities.get("month_label") or f"{calc_res['start_date']} to {calc_res['end_date']}"
             msg = (
-                f"From **{calc_res['start_date']}** to **{calc_res['end_date']}** "
-                f"(location: {location or 'All'}):\n"
-                f"- Total calendar days: {calc_res['total_calendar_days']}\n"
-                f"- Working days: **{calc_res['working_days']}**\n"
-                f"- Excluded weekends: {excluded_wknd}\n"
-                f"- Excluded public holidays: {excluded_hols}"
+                f"Working-day & holiday breakdown for **{period_label}** "
+                f"({calc_res['start_date']} to {calc_res['end_date']}, location: {location or 'All'}):\n"
+                f"- Total calendar days: **{calc_res['total_calendar_days']}**\n"
+                f"- Total weekdays (Mon–Fri): **{total_weekdays}**\n"
+                f"- Excluded weekends: **{excluded_wknd_count}**\n"
+                f"- Location-specific holidays (on weekdays): {excluded_hols}{weekend_hol_note}\n"
+                f"- Actual working days: **{calc_res['working_days']}**"
             )
 
             response = self._build_response(
@@ -783,6 +1105,34 @@ class LeaveAdvisoryAgent:
             memory.add_turn("assistant", response["message"])
             return response
 
+        # Confirmation attempted without a valid checked pending request
+        if intent == "confirm_without_pending":
+            if memory.confirmation_status == "submitted":
+                msg = (
+                    "Your leave request has already been confirmed and **Approved**. "
+                    "Let me know if you would like to start a new leave request."
+                )
+            else:
+                msg = (
+                    "I don't have a leave request awaiting confirmation yet. "
+                    "Please provide your leave dates so I can check eligibility first."
+                )
+            state.add_trace("GuardrailAgent", "blocked", "no pending confirmation")
+            response = self._build_response(
+                message=msg,
+                intent="confirm_without_pending",
+                tool_results=tool_results,
+                policy_references=[],
+                eligibility=None,
+                requires_confirmation=False,
+                request_status=memory.confirmation_status if memory.confirmation_status == "submitted" else None,
+                actions_taken=actions_taken,
+                memory=memory,
+                execution_trace=state.execution_trace,
+            )
+            memory.add_turn("assistant", response["message"])
+            return response
+
         # Confirmation received -> save_leave_request(confirmation=True)
         if intent == "confirm_submission":
             if not (memory.employee_id and memory.leave_type and memory.start_date and memory.end_date):
@@ -800,11 +1150,15 @@ class LeaveAdvisoryAgent:
                 return self._finish_invalid(save_res["error"], memory, tool_results, actions_taken)
 
             memory.confirmation_status = "submitted"
+            bal_note = (
+                f" Remaining {save_res['leave_type']} balance: **{save_res['remaining_balance']} day(s)**."
+                if save_res.get("balance_deducted") and save_res.get("remaining_balance") is not None
+                else " Your paid leave balance was not deducted."
+            )
             msg = (
                 f"Your **{save_res['leave_type']} Leave** request (`{save_res['request_id']}`) "
                 f"from **{save_res['start_date']}** to **{save_res['end_date']}** "
-                f"({save_res['working_days']} working day(s)) has been saved with status **Pending Approval**. "
-                "Your leave balance has not been deducted."
+                f"({save_res['working_days']} working day(s)) has been **Approved** by Leave AI.{bal_note}"
             )
             response = self._build_response(
                 message=msg,
@@ -813,7 +1167,7 @@ class LeaveAdvisoryAgent:
                 policy_references=policy_references,
                 eligibility=memory.last_eligibility,
                 requires_confirmation=False,
-                request_status="Pending Approval",
+                request_status=save_res.get("status", "Approved"),
                 actions_taken=actions_taken,
                 memory=memory,
                 execution_trace=state.execution_trace,
@@ -828,12 +1182,50 @@ class LeaveAdvisoryAgent:
             missing.append("Employee ID (e.g., E1042)")
         if not memory.leave_type:
             missing.append("leave type (Annual, Sick, Casual, Parental, or Unpaid)")
-        if not memory.start_date or not memory.end_date:
-            missing.append("start and end dates")
+        if not memory.start_date:
+            missing.append("start date")
+        elif not memory.end_date:
+            if memory.requested_duration and memory.requested_duration > 1:
+                if not memory.duration_unit:
+                    clarify_msg = (
+                        f"You requested **{memory.requested_duration} days** of **{memory.leave_type} Leave** "
+                        f"starting **{memory.start_date}**. Should those {memory.requested_duration} days be counted as "
+                        "**working days** (excluding weekends and holidays) or **calendar days**?"
+                    )
+                    return self._finish_missing(
+                        clarify_msg, intent, memory, tool_results, actions_taken, execution_trace=state.execution_trace
+                    )
+                # Compute end_date deterministically using employee location holidays
+                bal_lookup = self.tools["get_leave_balance"](employee_id=memory.employee_id, leave_type=memory.leave_type)
+                if not bal_lookup["ok"]:
+                    return self._finish_invalid(bal_lookup["error"], memory, tool_results, actions_taken)
+                hol_lookup = self.tools["get_holidays"](location=bal_lookup["location"])
+                computed_end = self._compute_end_date_from_duration(
+                    start_date_iso=memory.start_date,
+                    duration=memory.requested_duration,
+                    unit=memory.duration_unit,
+                    holidays=hol_lookup.get("holidays", []),
+                )
+                memory.update_dates(memory.start_date, computed_end)
+            else:
+                missing.append("end date")
 
         if missing:
-            msg = "To process your leave request, please provide: " + ", ".join(missing) + "."
-            return self._finish_missing(msg, intent, memory, tool_results, actions_taken)
+            if missing == ["start date"] and memory.leave_type and memory.requested_duration:
+                lt_lower = memory.leave_type.lower()
+                msg = (
+                    f"I can help you with your **{memory.requested_duration}-day {lt_lower} leave** request. "
+                    "What date would you like your leave to start?"
+                )
+            elif set(missing) <= {"start date", "end date"} and memory.leave_type:
+                lt_lower = memory.leave_type.lower()
+                msg = (
+                    f"I can help you with a {lt_lower} leave request. "
+                    "What date would you like your leave to start, and when do you expect to return?"
+                )
+            else:
+                msg = "To process your leave request, please provide: " + ", ".join(missing) + "."
+            return self._finish_missing(msg, intent, memory, tool_results, actions_taken, execution_trace=state.execution_trace)
 
         # Full workflow: RAG policy -> Balance -> Holidays -> Date Calc -> Eligibility
         policy_query = f"{memory.leave_type} leave policy rules notice period"
@@ -922,6 +1314,15 @@ class LeaveAdvisoryAgent:
             memory.confirmation_status = "none"
             return self._finish_invalid(elig_res["reason"], memory, tool_results, actions_taken, eligibility=elig_res)
 
+        # Eligible! Guard against 1-day mismatch if requested_duration > 1
+        if memory.requested_duration and memory.requested_duration > 1 and calc_res["start_date"] == calc_res["end_date"]:
+            return self._finish_invalid(
+                f"Date range ({calc_res['start_date']}) does not match your requested {memory.requested_duration}-day duration. Please provide a valid start date.",
+                memory,
+                tool_results,
+                actions_taken,
+            )
+
         # Eligible! Ask for explicit confirmation before saving (never auto-save)
         state.add_trace("AdvisoryAgent", "awaiting_confirmation", "requested explicit confirmation")
         memory.confirmation_status = "pending"
@@ -931,14 +1332,19 @@ class LeaveAdvisoryAgent:
             or "None"
         )
         ref_str = f"`{policy_references[0]['source_reference']}`" if policy_references else "Company Leave Policy"
+        sick_cert_note = (
+            "\n- Policy Note: For Sick Leave exceeding 3 consecutive working days, HR may request a general fitness-to-work or medical certificate (detailed medical history is not required)."
+            if memory.leave_type == "Sick" and calc_res["working_days"] > 3
+            else ""
+        )
         msg = (
             f"You are **eligible** for **{memory.leave_type} Leave** ({bal_res['employee_name']}, `{bal_res['employee_id']}`, {bal_res['location']}):\n"
             f"- Dates: **{calc_res['start_date']}** to **{calc_res['end_date']}**\n"
             f"- Working days required: **{calc_res['working_days']}** (Total calendar days: {calc_res['total_calendar_days']}, "
             f"Excluded weekends: {len(calc_res['excluded_weekends'])}, Excluded holidays: {excluded_hols})\n"
             f"- Available {memory.leave_type} balance: **{bal_res['available_balance']} day(s)**\n"
-            f"- Policy Reference: {ref_str}\n\n"
-            f"Please reply **\"Confirm\"** or **\"Yes\"** to submit this leave request as **Pending Approval**."
+            f"- Policy Reference: {ref_str}{sick_cert_note}\n\n"
+            f"Please reply **\"Confirm\"** or **\"Yes\"** to approve and record this leave request."
         )
 
         response = self._build_response(
@@ -951,6 +1357,7 @@ class LeaveAdvisoryAgent:
             request_status="Awaiting Confirmation",
             actions_taken=actions_taken,
             memory=memory,
+            execution_trace=state.execution_trace,
         )
         memory.add_turn("assistant", response["message"])
         return response

@@ -1,5 +1,5 @@
 employee_id,employee_name,location,department,annual_balance,sick_balance,casual_balance,parental_balance,unpaid_taken,tenure_months
-E1042,Aarav Sharma,Bangalore,Engineering,15,8,6,0,0,24
+E1042,Aarav Sharma,Bangalore,Engineering,15,8,6,0,1,24
 E1043,Priya Nair,Bangalore,Product,2,6,3,0,0,14
 E1044,Liam Carter,London,Design,18,10,5,0,0,36
 E1045,Maya Lin,New York,Operations,10,5,4,12,0,18

@@ -18,6 +18,8 @@ class SessionMemory:
     leave_type: str | None = None
     start_date: str | None = None
     end_date: str | None = None
+    requested_duration: int | None = None
+    duration_unit: str | None = None  # working_days | calendar_days | None
     reason: str | None = None
     last_calculation: dict[str, Any] | None = None
     last_eligibility: dict[str, Any] | None = None
@@ -69,13 +71,28 @@ class SessionMemory:
         if not start_date and not end_date:
             return False
         new_start = start_date or self.start_date
-        new_end = end_date or self.end_date
+        new_end = end_date
         if new_start != self.start_date or new_end != self.end_date:
             self.start_date = new_start
             self.end_date = new_end
             self.invalidate_calculations()
             return True
         return False
+
+    def update_duration(self, duration: int | None, unit: str | None = None) -> bool:
+        """Update requested leave duration and invalidate stale results/end_date if changed."""
+        changed = False
+        if duration is not None and duration != self.requested_duration:
+            self.requested_duration = duration
+            changed = True
+        if unit is not None and unit != self.duration_unit:
+            self.duration_unit = unit
+            changed = True
+        if changed:
+            if self.requested_duration and self.requested_duration > 1 and self.start_date:
+                self.end_date = None
+            self.invalidate_calculations()
+        return changed
 
     def add_turn(self, role: str, content: str) -> None:
         self.history.append({"role": role, "content": content})
@@ -88,6 +105,8 @@ class SessionMemory:
             "location": self.location,
             "leave_type": self.leave_type,
             "requested_dates": self.requested_dates,
+            "requested_duration": self.requested_duration,
+            "duration_unit": self.duration_unit,
             "reason": self.reason,
             "last_calculation": self.last_calculation,
             "last_eligibility": self.last_eligibility,

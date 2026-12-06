@@ -569,7 +569,7 @@ def save_leave_request(
     requests_path: Path | None = None,
     rag: PolicyRAG | None = None,
 ) -> dict[str, Any]:
-    """Save a validated leave request as Pending Approval only after explicit confirmation."""
+    """Save a validated leave request as Approved and update balance after explicit confirmation."""
     if confirmation is not True:
         return {
             "tool": "save_leave_request",
@@ -638,6 +638,44 @@ def save_leave_request(
                     ),
                 }
 
+        emp_path = employees_path or EMPLOYEES_CSV
+        if not emp_path.exists():
+            return {"ok": False, "error": "Employees store not found."}
+
+        with emp_path.open("r", encoding="utf-8", newline="") as f:
+            emp_reader = csv.DictReader(f)
+            emp_fieldnames = list(emp_reader.fieldnames or [])
+            emp_rows = list(emp_reader)
+
+        emp_row: dict[str, Any] | None = None
+        for er in emp_rows:
+            if er["employee_id"].strip().upper() == emp_id:
+                emp_row = er
+                break
+
+        if not emp_row:
+            return {"ok": False, "error": f"Employee '{emp_id}' was not found."}
+
+        remaining_balance: int | None = None
+        if canonical_type == "Unpaid":
+            emp_row["unpaid_taken"] = str(int(emp_row["unpaid_taken"]) + working_days)
+            balance_deducted = False
+        elif canonical_type in _BALANCE_COLUMNS:
+            col = _BALANCE_COLUMNS[canonical_type]
+            current_bal = int(emp_row[col])
+            if current_bal < working_days:
+                return {
+                    "ok": False,
+                    "saved": False,
+                    "status": "Rejected",
+                    "error": f"Insufficient {canonical_type} balance ({current_bal} day(s) remaining).",
+                }
+            remaining_balance = current_bal - working_days
+            emp_row[col] = str(remaining_balance)
+            balance_deducted = True
+        else:
+            balance_deducted = False
+
         next_num = 1001 + len(existing_rows)
         existing_ids = {r.get("request_id", "").strip() for r in existing_rows}
         while f"REQ-{next_num}" in existing_ids:
@@ -654,7 +692,7 @@ def save_leave_request(
             "end_date": norm_end,
             "working_days": str(working_days),
             "reason": clean_reason,
-            "status": "Pending Approval",
+            "status": "Approved",
             "created_at": created_at,
         }
 
@@ -672,6 +710,7 @@ def save_leave_request(
             "status",
             "created_at",
         ]
+        _rewrite_csv(emp_path, emp_fieldnames, emp_rows)
         with path.open("a", encoding="utf-8", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)
             if write_header:
@@ -690,8 +729,9 @@ def save_leave_request(
         "end_date": norm_end,
         "working_days": working_days,
         "reason": clean_reason,
-        "status": "Pending Approval",
-        "balance_deducted": False,
+        "status": "Approved",
+        "balance_deducted": balance_deducted,
+        "remaining_balance": remaining_balance,
         "created_at": created_at,
     }
 
@@ -876,10 +916,12 @@ def reject_leave_request(
 def cancel_leave_request(
     request_id: str,
     employee_id: str,
+    employees_path: Path | None = None,
     requests_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Allow an employee to cancel their own Pending Approval leave request."""
+    """Allow an employee to cancel their own Pending Approval or Approved leave request."""
     req_path = requests_path or LEAVE_REQUESTS_CSV
+    emp_path = employees_path or EMPLOYEES_CSV
     req_id_clean = request_id.strip().upper()
     emp_id_clean = employee_id.strip().upper()
 
@@ -902,11 +944,32 @@ def cancel_leave_request(
             return {"ok": False, "error": f"Leave request '{req_id_clean}' was not found."}
         if target_row["employee_id"].strip().upper() != emp_id_clean:
             return {"ok": False, "error": "You can only cancel your own leave requests."}
-        if target_row["status"].strip().lower() != "pending approval":
+
+        prior_status = target_row["status"].strip().lower()
+        if prior_status not in {"pending approval", "approved"}:
             return {
                 "ok": False,
-                "error": f"Only Pending Approval requests can be cancelled (current status: '{target_row['status']}').",
+                "error": f"Only Pending Approval or Approved requests can be cancelled (current status: '{target_row['status']}').",
             }
+
+        balance_refunded = False
+        if prior_status == "approved" and emp_path.exists():
+            canonical_type = normalize_leave_type(target_row["leave_type"])
+            working_days = int(target_row["working_days"])
+            with emp_path.open("r", encoding="utf-8", newline="") as f:
+                emp_reader = csv.DictReader(f)
+                emp_fieldnames = list(emp_reader.fieldnames or [])
+                emp_rows = list(emp_reader)
+            for er in emp_rows:
+                if er["employee_id"].strip().upper() == emp_id_clean:
+                    if canonical_type == "Unpaid":
+                        er["unpaid_taken"] = str(max(0, int(er["unpaid_taken"]) - working_days))
+                    elif canonical_type in _BALANCE_COLUMNS:
+                        col = _BALANCE_COLUMNS[canonical_type]
+                        er[col] = str(int(er[col]) + working_days)
+                        balance_refunded = True
+                    _rewrite_csv(emp_path, emp_fieldnames, emp_rows)
+                    break
 
         target_row["status"] = "Cancelled"
         _rewrite_csv(req_path, req_fieldnames, req_rows)
@@ -917,4 +980,5 @@ def cancel_leave_request(
         "employee_id": emp_id_clean,
         "status": "Cancelled",
         "balance_deducted": False,
+        "balance_refunded": balance_refunded,
     }

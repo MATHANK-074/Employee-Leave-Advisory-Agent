@@ -1,284 +1,475 @@
 <!doctype html>
 <html lang="en">
+
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Employee Leave Advisory Agent · HCL Internship Project 16</title>
+  <title>LeaveSphere · HCL HR Advisory</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+    rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css">
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
 </head>
+
 <body>
-  <div class="app-shell">
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-mark">AI</div>
-        <div>
-          <strong>Leave Advisory</strong>
-          <small>AGENTIC HR ASSISTANT</small>
-        </div>
-      </div>
-
-      <div class="employee-card">
-        <div class="avatar" id="profileAvatar">--</div>
-        <div class="employee-meta">
-          <strong id="profileName">Loading…</strong>
-          <small id="profileMeta">Connecting to API</small>
-        </div>
-        <button class="icon-btn" id="switchEmployeeBtn" type="button" title="Switch employee" aria-label="Switch employee">⇄</button>
-      </div>
-
-      <nav class="nav-list" aria-label="Primary navigation">
-        <button class="nav-item active" data-view="assistant" type="button">
-          <span class="nav-icon">✦</span>
-          <span>AI Assistant</span>
-        </button>
-        <button class="nav-item" data-view="overview" type="button">
-          <span class="nav-icon">⌂</span>
-          <span>Overview</span>
-        </button>
-        <button class="nav-item" data-view="request" type="button">
-          <span class="nav-icon">＋</span>
-          <span>Request Leave</span>
-        </button>
-        <button class="nav-item" data-view="history" type="button">
-          <span class="nav-icon">◷</span>
-          <span>My Requests</span>
-        </button>
-        <button class="nav-item" data-view="policy" type="button">
-          <span class="nav-icon">▤</span>
-          <span>Policy Centre</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div class="status-pill">
-          <span class="dot" id="healthDot"></span>
-          <div>
-            <strong id="healthText">Checking backend…</strong>
-            <small id="providerText">FastAPI + RAG</small>
+  <div class="workspace" id="workspaceRoot">
+    <!-- Collapsible Navigation Sidebar -->
+    <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+      <div class="sidebar-top">
+        <div class="brand">
+          <div class="brand-logo" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="17" rx="3" />
+              <path d="M8 2v4M16 2v4M3 10h18" />
+              <path d="m9.5 15.5 2 2 3.5-4" />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <strong>LeaveSphere</strong>
+            <span>HCL HR Advisory</span>
           </div>
         </div>
-        <p class="disclaimer">Submissions remain <strong>Pending Approval</strong>. Balances are never deducted on submission.</p>
+        <button class="icon-btn" id="collapseSidebarBtn" type="button" title="Collapse sidebar"
+          aria-label="Toggle sidebar">
+          <i data-lucide="panel-left-close"></i>
+        </button>
+      </div>
+
+      <div class="sidebar-action-wrap">
+        <button class="new-chat-btn" id="newChatBtn" type="button">
+          <i data-lucide="plus"></i>
+          <span class="nav-label">New conversation</span>
+        </button>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-label">WORKSPACE</div>
+        <nav class="nav-group">
+          <button class="nav-link active" data-view="chat" type="button">
+            <i data-lucide="sparkles"></i>
+            <span class="nav-label">AI Assistant</span>
+          </button>
+          <button class="nav-link" data-view="overview" type="button">
+            <i data-lucide="layout-dashboard"></i>
+            <span class="nav-label">Overview</span>
+          </button>
+          <button class="nav-link" data-view="apply" type="button">
+            <i data-lucide="calendar-plus"></i>
+            <span class="nav-label">Request Leave</span>
+          </button>
+          <button class="nav-link" data-view="history" type="button">
+            <i data-lucide="clock"></i>
+            <span class="nav-label">My Requests</span>
+          </button>
+          <button class="nav-link" data-view="policy" type="button">
+            <i data-lucide="book-open"></i>
+            <span class="nav-label">Policy Centre</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-section history-section">
+        <div class="section-label">RECENT CONVERSATIONS</div>
+        <div class="chat-history-list" id="chatHistoryList"></div>
+      </div>
+
+      <div class="sidebar-bottom">
+        <button class="profile-trigger" id="switchEmployeeBtn" type="button" title="Switch employee profile">
+          <div class="avatar" id="profileAvatar">--</div>
+          <div class="profile-info">
+            <strong id="profileName">Loading…</strong>
+            <small id="profileMeta">Connecting…</small>
+          </div>
+          <i data-lucide="chevrons-up-down" class="profile-chevron"></i>
+        </button>
       </div>
     </aside>
 
-    <main class="main-content">
-      <header class="topbar">
-        <div>
-          <span class="eyebrow" id="viewEyebrow">AGENTIC WORKSPACE</span>
-          <h1 id="viewTitle">AI Leave Advisory Assistant</h1>
+    <!-- Mobile Backdrop -->
+    <div class="mobile-backdrop hidden" id="mobileBackdrop"></div>
+
+    <!-- Main Column -->
+    <div class="main-column">
+      <!-- Global Enterprise Header -->
+      <header class="global-header">
+        <div class="header-left">
+          <button class="icon-btn mobile-menu-btn" id="mobileMenuBtn" type="button" aria-label="Open menu">
+            <i data-lucide="menu"></i>
+          </button>
+          <div class="emp-identity-pill" id="headerContext">
+            <strong id="headerEmpName">Loading employee…</strong>
+            <span class="sep">·</span>
+            <span class="emp-id-inline" id="headerEmpId">--</span>
+            <span class="sep">·</span>
+            <span id="headerEmpMeta" class="muted"></span>
+          </div>
+          <div class="header-balances" id="headerBalances" aria-label="Leave balances"></div>
         </div>
-        <div class="topbar-actions">
-          <div class="quick-balances" id="topbarBalances" aria-label="Current leave balances"></div>
+
+        <div class="header-right">
+          <span class="sys-status-badge" id="systemStatusBadge" title="System status: Connecting"
+            aria-label="System status">
+            <span class="sys-dot"></span>
+          </span>
+
+          <div class="notif-wrap">
+            <button class="icon-btn circle-btn notif-btn" id="notifBtn" type="button" aria-label="Notifications"
+              title="Notifications">
+              <i data-lucide="bell"></i>
+              <span class="notif-dot hidden" id="notifDot"></span>
+            </button>
+            <div class="notif-popover hidden" id="notifPopover" role="region" aria-label="Notifications">
+              <div class="popover-head">
+                <strong>Notifications</strong>
+                <span class="muted" id="notifCountLabel">0 active</span>
+              </div>
+              <div class="popover-body" id="notifList">
+                <div class="muted" style="font-size:12.5px;padding:8px 0">No active notifications.</div>
+              </div>
+            </div>
+          </div>
         </div>
       </header>
 
-      <!-- 1. AI ASSISTANT (PRIMARY WORKSPACE) -->
-      <section class="view active" id="assistantView">
-        <div class="ai-workspace">
-          <div class="chat-panel card">
-            <div class="panel-header">
-              <div>
-                <h2>Conversational Leave Assistant</h2>
-                <p>Ask policy questions, check balances, calculate working days, or apply for leave.</p>
-              </div>
-              <button class="btn-ghost" id="newSessionBtn" type="button">New session</button>
-            </div>
+      <!-- VIEW 1: AI ASSISTANT WORKSPACE -->
+      <section class="view active chat-view" id="chatView">
+        <div class="chat-scroll" id="chatScroll">
+          <div class="chat-container" id="chatContainer">
+            <!-- Empty / Welcome State -->
+            <div class="empty-chat" id="emptyChatState">
+              <h1>How can I help with your leave today?</h1>
+              <p class="empty-subtitle">Check verified balances, calculate working days around location holidays,
+                explore policy rules, or prepare a leave request with explicit confirmation.</p>
 
-            <div class="prompt-chips" aria-label="Suggested prompts">
-              <button class="chip-btn" type="button" data-prompt="Check my annual leave balance">Check my annual leave balance</button>
-              <button class="chip-btn" type="button" data-prompt="Can I take leave next week?">Can I take leave next week?</button>
-              <button class="chip-btn" type="button" data-prompt="Explain the sick leave policy">Explain the sick leave policy</button>
-              <button class="chip-btn" type="button" data-prompt="Apply for annual leave">Apply for annual leave</button>
-            </div>
-
-            <div class="chat-messages" id="chatMessages" aria-live="polite">
-              <div class="msg assistant">
-                <div class="msg-role">AI Leave Assistant</div>
-                <div class="msg-body">
-                  Hello! I am your Employee Leave Advisory Agent. I can retrieve company leave policies, check your actual leave balance, calculate working days excluding weekends and holidays, and prepare eligible leave requests for your confirmation.
-                </div>
-              </div>
-            </div>
-
-            <div class="confirm-banner hidden" id="chatConfirmBanner">
-              <div>
-                <strong>Confirmation Required</strong>
-                <p id="chatConfirmSummary">Review the eligibility details before submitting your request as Pending Approval.</p>
-              </div>
-              <div class="confirm-actions">
-                <button class="btn-primary" id="chatConfirmBtn" type="button">Confirm &amp; Submit</button>
-                <button class="btn-secondary" id="chatCancelBtn" type="button">Cancel</button>
-              </div>
-            </div>
-
-            <form class="chat-form" id="chatForm">
-              <label class="sr-only" for="chatInput">Message the AI Leave Assistant</label>
-              <input id="chatInput" type="text" placeholder="Ask about leave policy, balances, or dates (e.g., I want annual leave from 14 December to 18 December. My ID is E1042.)" required autocomplete="off">
-              <button class="btn-primary" id="chatSendBtn" type="submit">Send</button>
-            </form>
-          </div>
-
-          <aside class="inspector-column">
-            <div class="card activity-card">
-              <div class="panel-header compact">
-                <div>
-                  <h3>Agent Activity</h3>
-                  <p id="activitySubtitle">Waiting for your request</p>
-                </div>
-                <span class="intent-tag hidden" id="intentTag"></span>
-              </div>
-              <ol class="activity-list" id="activityList">
-                <li data-step="understand"><span class="step-dot"></span><span>Understanding request</span></li>
-                <li data-step="policy"><span class="step-dot"></span><span>Retrieving leave policy</span></li>
-                <li data-step="balance"><span class="step-dot"></span><span>Looking up employee balance</span></li>
-                <li data-step="days"><span class="step-dot"></span><span>Calculating working days</span></li>
-                <li data-step="eligibility"><span class="step-dot"></span><span>Checking eligibility</span></li>
-                <li data-step="recommend"><span class="step-dot"></span><span>Preparing recommendation</span></li>
-                <li data-step="confirm"><span class="step-dot"></span><span>Waiting for confirmation</span></li>
-                <li data-step="save"><span class="step-dot"></span><span>Saving request</span></li>
-              </ol>
-            </div>
-
-            <div class="card results-card">
-              <div class="panel-header compact">
-                <div>
-                  <h3>Tool Results &amp; Sources</h3>
-                  <p>Live outputs from backend Python tools</p>
-                </div>
-              </div>
-              <div id="toolResultsBody" class="tool-results-empty">
-                Send a message to inspect real-time employee lookups, working-day breakdowns, eligibility checks, and policy citations.
+              <div class="suggested-grid">
+                <button class="suggest-btn" type="button" data-prompt="Check my annual leave balance">
+                  <div class="suggest-icon"><i data-lucide="wallet"></i></div>
+                  <div>
+                    <strong>Check my leave balance</strong>
+                    <span>Verify remaining Annual, Sick &amp; Casual days</span>
+                  </div>
+                </button>
+                <button class="suggest-btn" type="button" data-prompt="How many working days in this month?">
+                  <div class="suggest-icon"><i data-lucide="calendar-days"></i></div>
+                  <div>
+                    <strong>Working days this month</strong>
+                    <span>Exclude weekends &amp; location holidays</span>
+                  </div>
+                </button>
+                <button class="suggest-btn" type="button" data-prompt="Explain the sick leave policy">
+                  <div class="suggest-icon"><i data-lucide="file-text"></i></div>
+                  <div>
+                    <strong>Explain sick leave policy</strong>
+                    <span>Retrieve handbook rules &amp; citations</span>
+                  </div>
+                </button>
+                <button class="suggest-btn" type="button"
+                  data-prompt="I want to apply for annual leave for 3 working days starting tomorrow">
+                  <div class="suggest-icon"><i data-lucide="send"></i></div>
+                  <div>
+                    <strong>Prepare a leave request</strong>
+                    <span>Check eligibility before confirmation</span>
+                  </div>
+                </button>
               </div>
             </div>
-          </aside>
-        </div>
-      </section>
 
-      <!-- 2. OVERVIEW -->
-      <section class="view" id="overviewView">
-        <div class="section-head">
-          <div>
-            <h2>Leave Balances</h2>
-            <p>Live balances retrieved from employee records</p>
-          </div>
-          <button class="btn-primary" data-go="assistant" type="button">Ask AI Assistant →</button>
-        </div>
-        <div class="balance-grid" id="balanceGrid">
-          <div class="loading-box">Loading leave balances…</div>
-        </div>
-        <div class="card" style="margin-top:16px">
-          <div class="section-head compact">
-            <div>
-              <h3>Recent Leave Requests</h3>
-              <p>Latest submissions and approval statuses</p>
-            </div>
-            <button class="btn-link" data-go="history" type="button">View all →</button>
-          </div>
-          <div id="overviewRequests" class="request-list">
-            <div class="loading-box">Loading requests…</div>
+            <!-- Conversation Thread -->
+            <div class="message-thread" id="messageThread" aria-live="polite"></div>
           </div>
         </div>
-      </section>
 
-      <!-- 3. REQUEST LEAVE -->
-      <section class="view" id="requestView">
-        <div class="two-col">
-          <form class="card form-card" id="leaveForm">
-            <h2>Check Eligibility &amp; Request Leave</h2>
-            <p class="muted">Calculates working days excluding weekends and location holidays before asking for confirmation.</p>
-            <label>Leave Type
-              <select id="leaveType">
-                <option value="Annual">Annual</option>
-                <option value="Sick">Sick</option>
-                <option value="Casual">Casual</option>
-                <option value="Parental">Parental</option>
-                <option value="Unpaid">Unpaid</option>
-              </select>
-            </label>
-            <div class="date-grid">
-              <label>Start Date <input type="date" id="startDate" required></label>
-              <label>End Date <input type="date" id="endDate" required></label>
-            </div>
-            <label>Reason (Optional)
-              <textarea id="reason" rows="3" placeholder="Brief reason for your manager…"></textarea>
-            </label>
-            <button class="btn-primary full" type="submit">Check Eligibility</button>
-            <div id="eligibilityResult" class="result-box hidden"></div>
+        <!-- Bottom Composer -->
+        <div class="composer-bar">
+          <form class="composer-box" id="chatForm">
+            <label class="sr-only" for="chatInput">Message LeaveSphere</label>
+            <textarea id="chatInput" rows="1"
+              placeholder="Ask about leave balances, working days, policy rules, or apply for leave…"
+              required></textarea>
+            <button class="send-btn" id="sendBtn" type="submit" aria-label="Send message" title="Send (Enter)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 19V5" />
+                <path d="m5 12 7-7 7 7" />
+              </svg>
+            </button>
           </form>
-
-          <div class="card info-card">
-            <h3>Submission Safeguards</h3>
-            <ul>
-              <li>Weekends and office-location public holidays are excluded automatically.</li>
-              <li>Pending requests reserve days against your balance to prevent over-booking.</li>
-              <li>Requests are saved only after explicit confirmation, with status <strong>Pending Approval</strong>.</li>
-              <li>Leave balances are never deducted at submission time.</li>
-            </ul>
+          <div class="composer-note">
+            <span>Eligible requests are <strong>Approved</strong> immediately upon your explicit confirmation.</span>
           </div>
         </div>
       </section>
 
-      <!-- 4. MY REQUESTS -->
-      <section class="view" id="historyView">
-        <div class="section-head">
-          <div>
-            <h2>My Leave Requests</h2>
-            <p>All submitted requests for the selected employee</p>
+      <!-- VIEW 2: OVERVIEW DASHBOARD -->
+      <section class="view page-view" id="overviewView">
+        <div class="page-inner">
+          <div class="overview-welcome">
+            <div>
+              <span class="section-eyebrow">EMPLOYEE SELF-SERVICE</span>
+              <h2 id="overviewWelcomeTitle">Welcome back</h2>
+              <p id="overviewWelcomeSub" class="muted">Verified leave balances, upcoming holidays, and recent request
+                activity.</p>
+            </div>
+            <div class="overview-actions">
+              <button class="btn-secondary" data-go="apply" type="button">
+                <i data-lucide="calendar-plus"></i>
+                <span>Request Leave</span>
+              </button>
+              <button class="btn-primary" data-go="chat" type="button">
+                <i data-lucide="sparkles"></i>
+                <span>Ask AI Assistant</span>
+              </button>
+            </div>
           </div>
-          <button class="btn-primary" data-go="request" type="button">New Request ＋</button>
-        </div>
-        <div class="card table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Request ID</th>
-                <th>Leave Type</th>
-                <th>Dates</th>
-                <th>Working Days</th>
-                <th>Status</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody id="historyTable"></tbody>
-          </table>
+
+          <div class="section-heading-row">
+            <h3>Leave Balances</h3>
+            <span class="muted small-meta" id="overviewBalanceMeta">Live from employee records</span>
+          </div>
+          <div class="stat-grid" id="overviewBalances">
+            <div class="skeleton-card"></div>
+            <div class="skeleton-card"></div>
+            <div class="skeleton-card"></div>
+          </div>
+
+          <div class="overview-two-col">
+            <div class="surface-block">
+              <div class="block-head">
+                <div>
+                  <h3>Recent Leave Requests</h3>
+                  <small class="muted">Latest submissions &amp; approval status</small>
+                </div>
+                <button class="btn-text" data-go="history" type="button">View all →</button>
+              </div>
+              <div id="overviewRequests" class="list-stack">
+                <div class="loading-row">Loading requests…</div>
+              </div>
+            </div>
+
+            <div class="surface-block">
+              <div class="block-head">
+                <div>
+                  <h3>This Month &amp; Holidays</h3>
+                  <small class="muted" id="overviewMonthLabel">Location calendar summary</small>
+                </div>
+                <button class="btn-text" id="askHolidaysBtn" type="button">Ask AI →</button>
+              </div>
+              <div id="overviewHolidays" class="list-stack">
+                <div class="loading-row">Loading calendar summary…</div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- 5. POLICY CENTRE -->
-      <section class="view" id="policyView">
-        <div class="section-head">
-          <div>
-            <h2>Policy Centre</h2>
-            <p>Search the leave policy knowledge base with section citations</p>
+      <!-- VIEW 3: REQUEST LEAVE FORM -->
+      <section class="view page-view" id="applyView">
+        <div class="page-inner">
+          <div class="page-head">
+            <div>
+              <span class="section-eyebrow">LEAVE APPLICATION</span>
+              <h2>Request Leave</h2>
+              <p>Check working-day exclusions and policy eligibility before confirming your submission.</p>
+            </div>
+            <button class="btn-secondary" data-go="chat" type="button">
+              <i data-lucide="message-square"></i>
+              <span>Use AI Assistant instead</span>
+            </button>
+          </div>
+
+          <div class="apply-grid">
+            <form class="surface-block apply-form" id="leaveApplyForm">
+              <div class="form-row">
+                <label class="field-label" for="applyLeaveType">Leave Type</label>
+                <select id="applyLeaveType" required>
+                  <option value="Annual">Annual Leave</option>
+                  <option value="Sick">Sick Leave</option>
+                  <option value="Casual">Casual Leave</option>
+                  <option value="Parental">Parental Leave</option>
+                  <option value="Unpaid">Unpaid Leave</option>
+                </select>
+              </div>
+
+              <div class="form-two-col">
+                <div class="form-row">
+                  <label class="field-label" for="applyStartDate">Start Date</label>
+                  <input id="applyStartDate" type="date" required>
+                </div>
+                <div class="form-row">
+                  <label class="field-label" for="applyEndDate">End Date</label>
+                  <input id="applyEndDate" type="date" required>
+                </div>
+              </div>
+
+              <div class="form-row">
+                <label class="field-label" for="applyReason">Reason <span class="muted">(optional)</span></label>
+                <textarea id="applyReason" rows="3"
+                  placeholder="Brief note for your manager (e.g., family travel, medical recovery)…"></textarea>
+              </div>
+
+              <div class="form-actions">
+                <button class="btn-secondary" id="applyResetBtn" type="button">Reset</button>
+                <button class="btn-primary" id="applyCheckBtn" type="submit">
+                  <i data-lucide="shield-check"></i>
+                  <span>Check Eligibility</span>
+                </button>
+              </div>
+            </form>
+
+            <div class="surface-block apply-preview" id="applyPreviewCard">
+              <div class="empty-preview">
+                <i data-lucide="calendar-check"></i>
+                <h3>Working-Day &amp; Eligibility Preview</h3>
+                <p class="muted">Select a leave type and date range, then click <strong>Check Eligibility</strong> to
+                  calculate working days, weekend/holiday exclusions, and balance impact.</p>
+              </div>
+            </div>
           </div>
         </div>
-        <div class="search-bar">
-          <label class="sr-only" for="policyQuery">Search leave policy</label>
-          <input id="policyQuery" type="text" placeholder="Search e.g. annual leave notice period, sick leave, insufficient balance…">
-          <button class="btn-primary" id="policySearchBtn" type="button">Search</button>
-        </div>
-        <div id="policyResults" class="policy-list">
-          <div class="card empty-state">Enter a policy topic above to retrieve relevant handbook sections and relevance scores.</div>
+      </section>
+
+      <!-- VIEW 4: MY REQUESTS -->
+      <section class="view page-view" id="historyView">
+        <div class="page-inner">
+          <div class="page-head">
+            <div>
+              <span class="section-eyebrow">REQUEST HISTORY</span>
+              <h2>My Requests</h2>
+              <p>Submitted leave requests and current approval status from employee records.</p>
+            </div>
+            <button class="btn-primary" data-go="apply" type="button">
+              <i data-lucide="plus"></i>
+              <span>New Leave Request</span>
+            </button>
+          </div>
+
+          <div class="filter-bar">
+            <div class="search-input-wrap">
+              <i data-lucide="search"></i>
+              <input id="requestsSearchInput" type="text" placeholder="Search by Request ID, leave type, or reason…">
+            </div>
+            <div class="filter-pills" id="requestsFilterPills">
+              <button class="filter-pill active" data-status="ALL" type="button">All</button>
+              <button class="filter-pill" data-status="Pending Approval" type="button">Pending</button>
+              <button class="filter-pill" data-status="Approved" type="button">Approved</button>
+              <button class="filter-pill" data-status="Rejected" type="button">Rejected</button>
+              <button class="filter-pill" data-status="Cancelled" type="button">Cancelled</button>
+            </div>
+          </div>
+
+          <div class="surface-block table-container">
+            <table>
+              <thead>
+                <tr>
+                  <th>Request ID</th>
+                  <th>Leave Type</th>
+                  <th>Date Range</th>
+                  <th>Working Days</th>
+                  <th>Submitted</th>
+                  <th>Status</th>
+                  <th style="text-align:right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="historyTable"></tbody>
+            </table>
+          </div>
         </div>
       </section>
-    </main>
+
+      <!-- VIEW 5: POLICY CENTRE -->
+      <section class="view page-view" id="policyView">
+        <div class="page-inner">
+          <div class="page-head">
+            <div>
+              <span class="section-eyebrow">COMPANY HANDBOOK</span>
+              <h2>Policy Centre</h2>
+              <p>Browse actual indexed sections from the leave handbook or search for specific rules.</p>
+            </div>
+            <button class="btn-secondary hidden" id="policyBackBtn" type="button">
+              <i data-lucide="arrow-left"></i>
+              <span>Back to all policies</span>
+            </button>
+          </div>
+          <div class="policy-search-row">
+            <div class="search-input-wrap" style="flex:1">
+              <i data-lucide="search"></i>
+              <input id="policyQuery" type="text"
+                placeholder="Search e.g. annual leave notice period, sick leave, insufficient balance…">
+            </div>
+            <button class="btn-primary" id="policySearchBtn" type="button">Search Handbook</button>
+          </div>
+          <div id="policyResults" class="policy-stack">
+            <div class="surface-block muted">Loading policy sections…</div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Collapsible Right-Side Agentic AI Activity Panel -->
+    <aside class="activity-drawer hidden" id="activityDrawer" aria-label="Agent Activity and Tool Results">
+      <div class="drawer-header">
+        <div>
+          <div class="drawer-title-row">
+            <i data-lucide="cpu"></i>
+            <h3>Agent Activity</h3>
+          </div>
+          <small id="drawerMeta">No tool executions yet</small>
+        </div>
+        <button class="icon-btn" id="closeActivityBtn" type="button" aria-label="Close Agent Activity">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+      <div class="drawer-body" id="drawerBody">
+        <div class="drawer-empty">
+          <i data-lucide="workflow"></i>
+          <p>Send a message in the AI Assistant to inspect real execution traces, intent classification, tool outputs,
+            and grounded policy sources.</p>
+        </div>
+      </div>
+    </aside>
   </div>
 
   <!-- Employee Switcher Modal -->
   <div class="modal hidden" id="employeeModal" role="dialog" aria-modal="true" aria-labelledby="empModalTitle">
     <div class="modal-card">
-      <button class="modal-close" id="closeEmployeeModal" type="button" aria-label="Close">×</button>
-      <span class="eyebrow">EMPLOYEE DIRECTORY</span>
-      <h2 id="empModalTitle">Switch Employee</h2>
-      <p class="muted">Loaded directly from backend employee records.</p>
-      <div id="employeeOptions" class="employee-options"></div>
+      <div class="modal-head">
+        <div>
+          <span class="section-label">EMPLOYEE DIRECTORY</span>
+          <h2 id="empModalTitle">Switch Active Employee</h2>
+        </div>
+        <button class="icon-btn" id="closeEmployeeModal" type="button" aria-label="Close">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+      <p class="muted" style="margin:4px 0 14px;font-size:13px">Select an employee record loaded from the backend
+        directory.</p>
+      <div id="employeeList" class="employee-list"></div>
     </div>
   </div>
 
-  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <!-- Request Detail Modal -->
+  <div class="modal hidden" id="requestDetailModal" role="dialog" aria-modal="true" aria-labelledby="reqDetailTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <span class="section-label">LEAVE REQUEST RECORD</span>
+          <h2 id="reqDetailTitle">Request Details</h2>
+        </div>
+        <button class="icon-btn" id="closeRequestDetailModal" type="button" aria-label="Close">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+      <div id="requestDetailBody"></div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
   <script src="/static/app.js"></script>
 </body>
+
 </html>

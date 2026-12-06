@@ -1,7 +1,21 @@
+/* ==========================================================================
+   LeaveSphere · HCL HR Advisory Workspace
+   Clean Vanilla JS client wired strictly to existing FastAPI endpoints.
+   ========================================================================== */
+
 const state = {
   employeeId: localStorage.getItem('leaveEmployee') || 'E1042',
-  sessionId: 'ui-' + Math.random().toString(36).slice(2),
   employees: [],
+  activeEmployee: null,
+  balances: {},
+  requests: [],
+  policySections: [],
+  conversations: {}, // { [sessionId]: { id, title, employeeId, messages: [], lastResponse: null } }
+  activeSessionId: null,
+  drawerOpen: false,
+  requestFilter: 'ALL',
+  requestSearch: '',
+  applyCheckResult: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -9,11 +23,63 @@ const $ = (id) => document.getElementById(id);
 const escapeHtml = (s) =>
   String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
+const refreshIcons = () => {
+  if (window.lucide && typeof window.lucide.createIcons === 'function') {
+    window.lucide.createIcons();
+  }
+};
+
 const dateText = (s) => {
   if (!s) return '—';
   const d = new Date(`${s}T00:00:00`);
-  return Number.isNaN(d.getTime()) ? s : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  return Number.isNaN(d.getTime())
+    ? s
+    : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 };
+
+function initials(name) {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '--';
+  return (parts[0][0] + (parts[1]?.[0] || '')).toUpperCase();
+}
+
+/* XSS-safe Markdown renderer */
+function renderMarkdown(raw) {
+  const escaped = escapeHtml(raw || '');
+  const lines = escaped.split(/\r?\n/);
+  const html = [];
+  let inList = false;
+
+  const formatInline = (line) =>
+    line
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*(.+?)\*/g, '<em>$1</em>')
+      .replace(/`([^`]+)`/g, '<span class="policy-pill-inline">$1</span>');
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const bulletMatch = trimmed.match(/^[-*]\s+(.+)$/);
+    const numMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+
+    if (bulletMatch || numMatch) {
+      if (!inList) {
+        html.push('<ul>');
+        inList = true;
+      }
+      html.push(`<li>${formatInline((bulletMatch || numMatch)[1])}</li>`);
+    } else {
+      if (inList) {
+        html.push('</ul>');
+        inList = false;
+      }
+      if (trimmed) {
+        html.push(`<p>${formatInline(trimmed)}</p>`);
+      }
+    }
+  }
+  if (inList) html.push('</ul>');
+  return html.join('');
+}
 
 async function api(url, options = {}) {
   const res = await fetch(url, {
@@ -27,48 +93,78 @@ async function api(url, options = {}) {
   return data;
 }
 
+let toastTimer = null;
 function toast(msg) {
   const el = $('toast');
   el.textContent = msg;
   el.classList.remove('hidden');
-  setTimeout(() => el.classList.add('hidden'), 3200);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
 }
 
 function statusBadge(status) {
   const low = String(status || '').toLowerCase();
-  const cls = low.includes('approved') ? 'approved' : low.includes('rejected') || low.includes('cancelled') ? 'rejected' : '';
+  const cls = low.includes('approved')
+    ? 'approved'
+    : low.includes('rejected') || low.includes('cancelled') || low.includes('ineligible')
+      ? 'rejected'
+      : '';
   return `<span class="status-badge ${cls}">${escapeHtml(status)}</span>`;
 }
 
-const VIEW_TITLES = {
-  assistant: ['AGENTIC WORKSPACE', 'AI Leave Advisory Assistant'],
-  overview: ['EMPLOYEE OVERVIEW', 'Leave Balances & Activity'],
-  request: ['LEAVE PLANNER', 'Check Eligibility & Submit'],
-  history: ['REQUEST HISTORY', 'My Leave Requests'],
-  policy: ['KNOWLEDGE BASE', 'Policy Centre'],
-};
+/* ==========================================================================
+   Navigation & Shell Controls
+   ========================================================================== */
 
 function showView(view) {
   document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
-  $(`${view}View`).classList.add('active');
-  document.querySelectorAll('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.view === view));
-  const [eyebrow, title] = VIEW_TITLES[view] || ['AGENTIC WORKSPACE', 'Leave Advisory'];
-  $('viewEyebrow').textContent = eyebrow;
-  $('viewTitle').textContent = title;
-  if (view === 'history') loadHistory();
+  const target = $(`${view}View`);
+  if (target) target.classList.add('active');
+
+  document.querySelectorAll('.nav-link').forEach((n) => n.classList.toggle('active', n.dataset.view === view));
+  closeMobileSidebar();
+
   if (view === 'overview') loadOverview();
+  if (view === 'history') loadHistory();
+  if (view === 'policy') loadPolicySections();
+  if (view === 'apply') initApplyDefaults();
+  refreshIcons();
 }
+
+function toggleSidebarCollapse() {
+  $('workspaceRoot').classList.toggle('sidebar-collapsed');
+  const collapsed = $('workspaceRoot').classList.contains('sidebar-collapsed');
+  localStorage.setItem('leaveSidebarCollapsed', collapsed ? '1' : '0');
+}
+
+function openMobileSidebar() {
+  $('workspaceRoot').classList.add('mobile-sidebar-open');
+  $('mobileBackdrop').classList.remove('hidden');
+}
+
+function closeMobileSidebar() {
+  $('workspaceRoot').classList.remove('mobile-sidebar-open');
+  $('mobileBackdrop').classList.add('hidden');
+}
+
+function setActivityDrawer(open) {
+  state.drawerOpen = open;
+  $('activityDrawer').classList.toggle('hidden', !open);
+  if ($('toggleActivityBtn')) $('toggleActivityBtn').classList.toggle('active', open);
+}
+
+/* ==========================================================================
+   Health, Employee Context & Notifications
+   ========================================================================== */
 
 async function loadHealth() {
   try {
     const h = await api('/health');
-    $('healthDot').classList.remove('offline');
-    $('healthText').textContent = 'Backend operational';
-    $('providerText').textContent = h.provider_mode || 'FastAPI + RAG';
+    $('systemStatusBadge').classList.remove('offline');
+    $('systemStatusBadge').title = `System: Online (${h.provider_mode || 'deterministic'})`;
   } catch (_) {
-    $('healthDot').classList.add('offline');
-    $('healthText').textContent = 'Backend unreachable';
-    $('providerText').textContent = 'Check FastAPI server';
+    $('systemStatusBadge').classList.add('offline');
+    $('systemStatusBadge').title = 'System: Offline';
   }
 }
 
@@ -79,488 +175,983 @@ async function loadEmployees() {
     if (state.employees.length && !state.employees.some((e) => e.employee_id === state.employeeId)) {
       state.employeeId = state.employees[0].employee_id;
     }
-    renderActiveEmployee();
-    await loadOverview();
-  } catch (e) {
-    $('profileName').textContent = 'Unavailable';
-    $('profileMeta').textContent = e.message;
-    toast(e.message);
+    renderEmployeeSwitcher();
+    await loadEmployeeContext();
+  } catch (err) {
+    toast(`Could not load employee directory: ${err.message}`);
   }
 }
 
-function renderActiveEmployee() {
-  const emp = state.employees.find((e) => e.employee_id === state.employeeId);
-  if (!emp) return;
-  const initials = emp.employee_name
-    .split(' ')
-    .map((p) => p[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
-  $('profileAvatar').textContent = initials;
-  $('profileName').textContent = emp.employee_name;
-  $('profileMeta').textContent = `${emp.employee_id} · ${emp.location}`;
-}
-
-function selectEmployee(empId) {
-  state.employeeId = empId;
-  localStorage.setItem('leaveEmployee', empId);
-  state.sessionId = `ui-${empId}-${Date.now()}`;
-  $('employeeModal').classList.add('hidden');
-  $('chatConfirmBanner').classList.add('hidden');
-  renderActiveEmployee();
-  loadOverview();
-  if ($('historyView').classList.contains('active')) loadHistory();
-}
-
-async function loadOverview() {
-  if (!state.employeeId) return;
+async function loadEmployeeContext() {
   try {
-    const [balRes, reqRes] = await Promise.all([
+    const [balData, reqData] = await Promise.all([
       api(`/api/leave/balance/${encodeURIComponent(state.employeeId)}`),
       api(`/api/leave/requests/${encodeURIComponent(state.employeeId)}`),
     ]);
+    state.activeEmployee = balData;
+    state.balances = balData.balances || {};
+    state.requests = reqData.requests || [];
 
-    const balances = balRes.balances || {};
-    const categories = ['Annual', 'Sick', 'Casual', 'Parental'];
+    $('profileAvatar').textContent = initials(balData.employee_name);
+    $('profileName').textContent = balData.employee_name;
+    $('profileMeta').textContent = `${balData.employee_id} · ${balData.location}`;
 
-    $('topbarBalances').innerHTML = categories
-      .map((cat) => `<div class="qb-pill">${cat}<strong>${balances[cat] ?? 0}d</strong></div>`)
+    $('headerEmpName').textContent = balData.employee_name;
+    $('headerEmpId').textContent = balData.employee_id;
+    $('headerEmpMeta').textContent = `${balData.department} · ${balData.location}`;
+
+    const pills = ['Annual', 'Sick', 'Casual']
+      .filter((k) => state.balances[k] !== undefined)
+      .map((k) => `<span class="bal-pill">${escapeHtml(k)} <strong>${escapeHtml(state.balances[k])}d</strong></span>`)
       .join('');
+    $('headerBalances').innerHTML = pills;
 
-    $('balanceGrid').innerHTML = categories
-      .map(
-        (cat) =>
-          `<div class="balance-card"><span>${cat} Leave</span><strong>${balances[cat] ?? 0}</strong><span>days available</span></div>`
-      )
-      .join('');
-
-    const recent = (reqRes.requests || []).slice().reverse().slice(0, 4);
-    $('overviewRequests').innerHTML = recent.length
-      ? recent
-          .map(
-            (r) =>
-              `<div class="request-row">
-                <div>
-                  <strong>${escapeHtml(r.leave_type)} Leave</strong>
-                  <div class="muted">${dateText(r.start_date)} – ${dateText(r.end_date)} · ${r.working_days} working day(s)</div>
-                </div>
-                ${statusBadge(r.status)}
-              </div>`
-          )
-          .join('')
-      : '<div class="empty-state">No leave requests submitted yet.</div>';
-  } catch (e) {
-    $('balanceGrid').innerHTML = `<div class="loading-box">${escapeHtml(e.message)}</div>`;
-    $('overviewRequests').innerHTML = `<div class="loading-box">${escapeHtml(e.message)}</div>`;
+    renderNotifications();
+    renderChatHistory();
+  } catch (err) {
+    toast(`Failed to load employee context: ${err.message}`);
   }
 }
 
-async function loadHistory() {
-  try {
-    const reqRes = await api(`/api/leave/requests/${encodeURIComponent(state.employeeId)}`);
-    const rows = (reqRes.requests || []).slice().reverse();
-    $('historyTable').innerHTML = rows.length
-      ? rows
-          .map(
-            (r) =>
-              `<tr>
-                <td><strong>${escapeHtml(r.request_id)}</strong><br><span class="muted">${dateText(r.created_at?.slice(0, 10))}</span></td>
-                <td>${escapeHtml(r.leave_type)}</td>
-                <td>${dateText(r.start_date)} – ${dateText(r.end_date)}</td>
-                <td>${r.working_days}</td>
-                <td>${statusBadge(r.status)}</td>
-                <td>${
-                  r.status === 'Pending Approval'
-                    ? `<button class="btn-sm" type="button" onclick="cancelRequest('${escapeHtml(r.request_id)}')">Cancel</button>`
-                    : '—'
-                }</td>
-              </tr>`
-          )
-          .join('')
-      : '<tr><td colspan="6" class="empty-state">No leave requests found for this employee.</td></tr>';
-  } catch (e) {
-    $('historyTable').innerHTML = `<tr><td colspan="6" class="empty-state">${escapeHtml(e.message)}</td></tr>`;
-  }
-}
+function renderEmployeeSwitcher() {
+  const list = $('employeeList');
+  list.innerHTML = state.employees
+    .map(
+      (e) => `
+      <button class="employee-option ${e.employee_id === state.employeeId ? 'active' : ''}" type="button" data-eid="${escapeHtml(e.employee_id)}">
+        <div>
+          <strong>${escapeHtml(e.employee_name)}</strong>
+          <div class="muted" style="font-size:12px">${escapeHtml(e.department)} · ${escapeHtml(e.location)}</div>
+        </div>
+        <span class="mono-tag">${escapeHtml(e.employee_id)}</span>
+      </button>`
+    )
+    .join('');
 
-async function cancelRequest(requestId) {
-  try {
-    await api(`/api/leave/cancel/${encodeURIComponent(requestId)}`, {
-      method: 'POST',
-      body: JSON.stringify({ employee_id: state.employeeId }),
-    });
-    toast(`Request ${requestId} cancelled`);
-    await Promise.all([loadHistory(), loadOverview()]);
-  } catch (e) {
-    toast(e.message);
-  }
-}
-
-/* ---------- Agent Activity & Tool Results Rendering (Strict Backend Truth) ---------- */
-
-function resetActivityPanel(subtitle = 'Waiting for your request') {
-  $('activitySubtitle').textContent = subtitle;
-  $('intentTag').classList.add('hidden');
-  document.querySelectorAll('#activityList li').forEach((li) => {
-    li.className = '';
+  list.querySelectorAll('.employee-option').forEach((btn) => {
+    btn.onclick = async () => {
+      state.employeeId = btn.dataset.eid;
+      localStorage.setItem('leaveEmployee', state.employeeId);
+      $('employeeModal').classList.add('hidden');
+      renderEmployeeSwitcher();
+      await loadEmployeeContext();
+      startNewConversation();
+      toast(`Switched active employee to ${state.employeeId}`);
+    };
   });
 }
 
-function setActivityLoading() {
-  resetActivityPanel('Executing agent pipeline…');
-  const first = document.querySelector('#activityList li[data-step="understand"]');
-  if (first) first.classList.add('active');
+function renderNotifications() {
+  const items = [];
+  const conv = state.conversations[state.activeSessionId];
+  if (conv?.lastResponse?.requires_confirmation) {
+    items.push({
+      title: 'Action Required: Pending Confirmation',
+      body: 'Review and confirm your prepared leave request in the AI Assistant.',
+    });
+  }
+  const pendingReqs = state.requests.filter((r) => r.status === 'Pending Approval');
+  pendingReqs.slice(0, 4).forEach((r) => {
+    items.push({
+      title: `${r.request_id} · Pending Approval`,
+      body: `${r.leave_type} (${dateText(r.start_date)} – ${dateText(r.end_date)}, ${r.working_days}d)`,
+    });
+  });
+
+  $('notifDot').classList.toggle('hidden', items.length === 0);
+  $('notifCountLabel').textContent = `${items.length} active`;
+  $('notifList').innerHTML = items.length
+    ? items
+      .map(
+        (i) => `
+        <div class="notif-item">
+          <strong>${escapeHtml(i.title)}</strong>
+          <span class="muted">${escapeHtml(i.body)}</span>
+        </div>`
+      )
+      .join('')
+    : '<div class="muted" style="font-size:12.5px;padding:8px 0">No active notifications.</div>';
 }
 
-function updateActivityFromResponse(res) {
-  resetActivityPanel(`Completed in ${res.latency_ms ?? 0} ms`);
-  const intentTag = $('intentTag');
-  intentTag.textContent = res.intent || 'unknown';
-  intentTag.classList.remove('hidden');
+/* ==========================================================================
+   Conversations & AI Assistant Workspace
+   ========================================================================== */
 
-  const actions = new Set(res.actions_taken || []);
-  const traceNodes = new Set((res.execution_trace || []).map((t) => t.node));
-  const mark = (step, cls = 'done') => {
-    const li = document.querySelector(`#activityList li[data-step="${step}"]`);
-    if (li) li.classList.add(cls);
+function loadStoredConversations() {
+  try {
+    const raw = localStorage.getItem('leaveAiChats');
+    if (raw) state.conversations = JSON.parse(raw);
+  } catch (_) {
+    state.conversations = {};
+  }
+}
+
+function saveStoredConversations() {
+  try {
+    localStorage.setItem('leaveAiChats', JSON.stringify(state.conversations));
+  } catch (_) { }
+}
+
+function startNewConversation() {
+  const id = `ui-${state.employeeId}-${Date.now()}`;
+  state.conversations[id] = {
+    id,
+    title: 'New conversation',
+    employeeId: state.employeeId,
+    messages: [],
+    lastResponse: null,
   };
-
-  // Every handled response goes through Triage / Understanding
-  if (traceNodes.has('TriageAgent') || res.intent) mark('understand', 'done');
-  if (actions.has('search_leave_policy')) mark('policy', 'done');
-  if (actions.has('get_leave_balance')) mark('balance', 'done');
-  if (actions.has('get_holidays') || actions.has('calculate_leave_days')) mark('days', 'done');
-  if (actions.has('check_leave_eligibility')) mark('eligibility', 'done');
-  if (traceNodes.has('AdvisoryAgent') || res.intent === 'insufficient_balance' || res.intent === 'policy_question') {
-    mark('recommend', 'done');
-  }
-  if (res.requires_confirmation) {
-    mark('confirm', 'active');
-  }
-  if (actions.has('save_leave_request') && res.request_status === 'Pending Approval') {
-    mark('confirm', 'done');
-    mark('save', 'success');
-  }
+  state.activeSessionId = id;
+  saveStoredConversations();
+  renderChatHistory();
+  renderActiveConversation();
+  showView('chat');
 }
 
-function renderToolResults(res) {
-  const container = $('toolResultsBody');
-  const tools = res.tool_results || {};
-  const blocks = [];
+function selectConversation(id) {
+  if (!state.conversations[id]) return;
+  state.activeSessionId = id;
+  renderChatHistory();
+  renderActiveConversation();
+  showView('chat');
+}
 
-  // 1. Employee & Balance block
-  const bal = tools.get_leave_balance;
-  const elig = res.eligibility || tools.check_leave_eligibility;
-  if (bal?.ok || elig?.employee_id) {
-    const empName = elig?.employee_name || bal?.employee_name || '—';
-    const empId = elig?.employee_id || bal?.employee_id || '—';
-    const loc = elig?.location || bal?.location || '—';
-    let rows = `
-      <div class="kv-row"><span>Employee</span><strong>${escapeHtml(empName)} (${escapeHtml(empId)})</strong></div>
-      <div class="kv-row"><span>Location</span><strong>${escapeHtml(loc)}</strong></div>
-    `;
-    if (elig && typeof elig.actual_balance === 'number') {
-      rows += `<div class="kv-row"><span>Actual Balance</span><strong>${elig.actual_balance} day(s)</strong></div>`;
-      if (typeof elig.reserved_days === 'number') {
-        rows += `<div class="kv-row"><span>Pending Reserved</span><strong>${elig.reserved_days} day(s)</strong></div>`;
-      }
-      if (typeof elig.available_to_request === 'number') {
-        rows += `<div class="kv-row"><span>Available to Request</span><strong>${elig.available_to_request} day(s)</strong></div>`;
-      }
-    } else if (bal?.ok && typeof bal.available_balance === 'number') {
-      rows += `<div class="kv-row"><span>${escapeHtml(bal.leave_type)} Balance</span><strong>${bal.available_balance} day(s)</strong></div>`;
-    } else if (bal?.ok && bal.balances) {
-      Object.entries(bal.balances).forEach(([k, v]) => {
-        rows += `<div class="kv-row"><span>${escapeHtml(k)}</span><strong>${v} day(s)</strong></div>`;
-      });
-    }
-    blocks.push(`<div class="kv-block"><h4>Employee &amp; Balance</h4>${rows}</div>`);
+function renderChatHistory() {
+  const list = $('chatHistoryList');
+  const items = Object.values(state.conversations)
+    .filter((c) => c.employeeId === state.employeeId && c.messages.length > 0)
+    .reverse();
+
+  if (!items.length) {
+    list.innerHTML = '<div class="muted" style="padding:6px 10px;font-size:12px">No recent conversations</div>';
+    return;
   }
 
-  // 2. Working Days & Holidays block
-  const calc = tools.calculate_leave_days || elig?.calculation;
-  if (calc?.ok) {
-    const wknds = (calc.excluded_weekends || []).length;
-    const hols = (calc.excluded_holidays || []).map((h) => `${h.date} (${h.name})`).join(', ') || 'None';
-    blocks.push(`
-      <div class="kv-block">
-        <h4>Working-Day Calculation</h4>
-        <div class="kv-row"><span>Date Range</span><strong>${escapeHtml(calc.start_date)} → ${escapeHtml(calc.end_date)}</strong></div>
-        <div class="kv-row"><span>Total Calendar Days</span><strong>${calc.total_calendar_days}</strong></div>
-        <div class="kv-row"><span>Working Days</span><strong>${calc.working_days}</strong></div>
-        <div class="kv-row"><span>Excluded Weekends</span><strong>${wknds}</strong></div>
-        <div class="kv-row"><span>Excluded Holidays</span><strong>${escapeHtml(hols)}</strong></div>
-      </div>
-    `);
+  list.innerHTML = items
+    .map(
+      (c) =>
+        `<button class="history-item ${c.id === state.activeSessionId ? 'active' : ''}" type="button" data-cid="${escapeHtml(c.id)}" title="${escapeHtml(c.title)}">${escapeHtml(c.title)}</button>`
+    )
+    .join('');
+
+  list.querySelectorAll('.history-item').forEach((btn) => {
+    btn.onclick = () => selectConversation(btn.dataset.cid);
+  });
+}
+
+function renderActiveConversation() {
+  const conv = state.conversations[state.activeSessionId];
+  const thread = $('messageThread');
+  const empty = $('emptyChatState');
+
+  if (!conv || !conv.messages.length) {
+    empty.classList.remove('hidden');
+    thread.innerHTML = '';
+    renderActivityDrawer(null);
+    return;
   }
 
-  // 3. Eligibility & Alternatives block
-  if (elig && elig.ok) {
-    const statusText = elig.eligible ? 'Eligible' : `Ineligible (${elig.reason_code || 'policy'})`;
-    let extra = `<div class="kv-row"><span>Status</span><strong>${escapeHtml(statusText)}</strong></div>`;
-    if (elig.shortfall > 0) {
-      extra += `<div class="kv-row"><span>Shortfall</span><strong>${elig.shortfall} day(s)</strong></div>`;
-    }
-    if (Array.isArray(elig.alternatives) && elig.alternatives.length) {
-      extra += `<ul class="alt-list">${elig.alternatives.map((a) => `<li>${escapeHtml(a)}</li>`).join('')}</ul>`;
-    }
-    blocks.push(`<div class="kv-block"><h4>Eligibility Result</h4>${extra}</div>`);
+  empty.classList.add('hidden');
+  thread.innerHTML = '';
+  conv.messages.forEach((m, idx) => {
+    appendMessageNode(m.role, m.text, m.response || null, idx === conv.messages.length - 1);
+  });
+  renderActivityDrawer(conv.lastResponse);
+  renderNotifications();
+  scrollToBottom();
+  refreshIcons();
+}
+
+function scrollToBottom() {
+  const scroller = $('chatScroll');
+  scroller.scrollTop = scroller.scrollHeight;
+}
+
+function appendMessageNode(role, text, response, isLatest) {
+  const thread = $('messageThread');
+  const row = document.createElement('div');
+  row.className = `msg-row ${role}`;
+
+  if (role === 'user') {
+    row.innerHTML = `<div class="msg-bubble">${escapeHtml(text)}</div>`;
+    thread.appendChild(row);
+    return;
   }
 
-  // 4. Saved Request block
-  const saved = tools.save_leave_request;
-  if (saved) {
-    blocks.push(`
-      <div class="kv-block">
-        <h4>Submission Status</h4>
-        <div class="kv-row"><span>Request ID</span><strong>${escapeHtml(saved.request_id || '—')}</strong></div>
-        <div class="kv-row"><span>Status</span><strong>${escapeHtml(saved.status || '—')}</strong></div>
-        <div class="kv-row"><span>Balance Deducted</span><strong>${saved.balance_deducted ? 'Yes' : 'No'}</strong></div>
-      </div>
-    `);
-  }
+  const intentChip = response?.intent
+    ? `<span class="intent-chip">${escapeHtml(response.intent)}${response.latency_ms ? ` · ${escapeHtml(response.latency_ms)}ms` : ''}</span>`
+    : '';
 
-  // 5. Policy References block
-  const refs = res.policy_references || [];
-  if (refs.length) {
-    const refHtml = refs
+  const citations = (response?.policy_references || []).length
+    ? `
+      <div class="msg-citations">
+        <span class="citation-label">Policy Sources:</span>
+        ${response.policy_references
       .map(
         (r) =>
-          `<div class="policy-ref-item"><strong>${escapeHtml(r.source_reference)}</strong> (score: ${r.relevance_score})</div>`
+          `<button class="citation-chip" type="button" data-section="${escapeHtml(r.section_name || '')}">
+                <i data-lucide="file-text"></i>
+                <span>${escapeHtml(r.section_name || r.document_name)}</span>
+              </button>`
       )
-      .join('');
-    blocks.push(`<div class="kv-block"><h4>Policy Sources</h4>${refHtml}</div>`);
-  }
+      .join('')}
+      </div>`
+    : '';
 
-  if (!blocks.length) {
-    container.className = 'tool-results-empty';
-    container.textContent = res.request_status
-      ? `Status: ${res.request_status}. No additional tool payload returned.`
-      : 'No tool lookups were required for this turn.';
-  } else {
-    container.className = '';
-    container.innerHTML = blocks.join('');
-  }
-}
+  const confirmHtml =
+    isLatest && response?.requires_confirmation && response?.eligibility
+      ? buildConfirmationCard(response.eligibility)
+      : '';
 
-function appendChatMessage(role, text) {
-  const box = $('chatMessages');
-  const div = document.createElement('div');
-  div.className = `msg ${role}`;
-  div.innerHTML = `
-    <div class="msg-role">${role === 'user' ? 'Employee' : 'AI Leave Assistant'}</div>
-    <div class="msg-body">${escapeHtml(text)}</div>
+  row.innerHTML = `
+    <div class="msg-avatar" aria-hidden="true">AI</div>
+    <div class="msg-content-wrap">
+      <div class="msg-head">
+        <div class="msg-author">LeaveSphere Advisory</div>
+        ${intentChip}
+      </div>
+      <div class="msg-body">${renderMarkdown(text)}</div>
+      ${citations}
+      ${confirmHtml}
+    </div>
   `;
-  box.appendChild(div);
-  box.scrollTop = box.scrollHeight;
+
+  thread.appendChild(row);
+
+  row.querySelectorAll('.citation-chip').forEach((chip) => {
+    chip.onclick = () => {
+      setActivityDrawer(true);
+    };
+  });
+
+  if (isLatest && response?.requires_confirmation && response?.eligibility) {
+    const confirmBtn = row.querySelector('[data-action="confirm-leave"]');
+    const cancelBtn = row.querySelector('[data-action="cancel-leave"]');
+    if (confirmBtn) confirmBtn.onclick = () => handleConfirmSubmission(response.eligibility, confirmBtn);
+    if (cancelBtn) cancelBtn.onclick = () => sendChatMessage('Cancel this leave request');
+  }
 }
 
-async function sendChatMessage(text) {
-  const trimmed = text.trim();
-  if (!trimmed) return;
+function buildConfirmationCard(elig) {
+  const calc = elig.calculation || {};
+  const wknds = (calc.excluded_weekends || []).length;
+  const hols = (calc.excluded_holidays || []).map((h) => `${h.date} (${h.name})`).join(', ') || 'None';
+  const bal = elig.available_balance !== undefined ? `${elig.available_balance} days` : '—';
 
-  appendChatMessage('user', trimmed);
-  $('chatConfirmBanner').classList.add('hidden');
-  setActivityLoading();
-  $('chatSendBtn').disabled = true;
+  return `
+    <div class="confirm-card">
+      <div class="confirm-card-head">
+        <strong><i data-lucide="clipboard-check"></i> Leave Request Confirmation</strong>
+        <span class="status-badge approved">Auto-Approved on Confirm</span>
+      </div>
+      <div class="confirm-grid">
+        <div class="confirm-cell"><small>Employee</small><strong>${escapeHtml(elig.employee_name || state.employeeId)} (${escapeHtml(elig.employee_id || state.employeeId)})</strong></div>
+        <div class="confirm-cell"><small>Leave Type</small><strong>${escapeHtml(elig.leave_type)}</strong></div>
+        <div class="confirm-cell"><small>Eligibility</small><strong>${elig.eligible ? 'Eligible' : 'Ineligible'}</strong></div>
+        <div class="confirm-cell"><small>Start Date</small><strong>${dateText(calc.start_date)}</strong></div>
+        <div class="confirm-cell"><small>End Date</small><strong>${dateText(calc.end_date)}</strong></div>
+        <div class="confirm-cell"><small>Working Days</small><strong>${escapeHtml(elig.requested_working_days)} working day(s)</strong></div>
+        <div class="confirm-cell"><small>Excluded Weekends</small><strong>${wknds} day(s)</strong></div>
+        <div class="confirm-cell"><small>Excluded Holidays</small><strong>${escapeHtml(hols)}</strong></div>
+        <div class="confirm-cell"><small>Available Balance</small><strong>${escapeHtml(bal)}</strong></div>
+      </div>
+      <div class="confirm-meta-note">
+        Agentic AI Approval: Once you confirm, this eligible request is <strong>Approved immediately</strong> and your leave balance is updated.
+      </div>
+      <div class="confirm-actions">
+        <button class="btn-secondary" type="button" data-action="cancel-leave">Cancel</button>
+        <button class="btn-primary" type="button" data-action="confirm-leave">
+          <i data-lucide="check"></i>
+          <span>Confirm &amp; Submit</span>
+        </button>
+      </div>
+    </div>
+  `;
+}
 
+async function handleConfirmSubmission(elig, btn) {
+  const calc = elig.calculation || {};
+  btn.disabled = true;
+  try {
+    const res = await api('/api/leave/confirm', {
+      method: 'POST',
+      body: JSON.stringify({
+        employee_id: elig.employee_id || state.employeeId,
+        leave_type: elig.leave_type,
+        start_date: calc.start_date,
+        end_date: calc.end_date,
+        reason: 'Employee leave request',
+        confirmation: true,
+        session_id: state.activeSessionId,
+      }),
+    });
+    const conv = state.conversations[state.activeSessionId];
+    if (conv) {
+      conv.messages.push({ role: 'assistant', text: res.message, response: res });
+      conv.lastResponse = res;
+      saveStoredConversations();
+      renderActiveConversation();
+    }
+    await loadEmployeeContext();
+    toast(res.message);
+  } catch (err) {
+    btn.disabled = false;
+    toast(`Submission error: ${err.message}`);
+  }
+}
+
+async function sendChatMessage(rawText) {
+  const text = rawText.trim();
+  if (!text) return;
+
+  if (!state.activeSessionId || !state.conversations[state.activeSessionId]) {
+    startNewConversation();
+  }
+  const conv = state.conversations[state.activeSessionId];
+  if (!conv.messages.length) {
+    conv.title = text.length > 42 ? `${text.slice(0, 42)}…` : text;
+  }
+
+  conv.messages.push({ role: 'user', text });
+  saveStoredConversations();
+  renderChatHistory();
+  $('emptyChatState').classList.add('hidden');
+  appendMessageNode('user', text, null, false);
+
+  // Typing indicator
+  const typingRow = document.createElement('div');
+  typingRow.className = 'msg-row assistant';
+  typingRow.innerHTML = `
+    <div class="msg-avatar" aria-hidden="true">AI</div>
+    <div class="msg-content-wrap">
+      <div class="msg-head"><div class="msg-author">LeaveSphere Advisory</div><span class="intent-chip">thinking</span></div>
+      <div class="typing-dots"><span></span><span></span><span></span></div>
+    </div>`;
+  $('messageThread').appendChild(typingRow);
+  scrollToBottom();
+
+  $('sendBtn').disabled = true;
   try {
     const res = await api('/api/chat', {
       method: 'POST',
       body: JSON.stringify({
-        session_id: state.sessionId,
+        message: text,
+        session_id: state.activeSessionId,
         employee_id: state.employeeId,
-        message: trimmed,
       }),
     });
-    appendChatMessage('assistant', res.message);
-    updateActivityFromResponse(res);
-    renderToolResults(res);
-
-    if (res.requires_confirmation) {
-      const elig = res.eligibility || {};
-      const calc = elig.calculation || {};
-      $('chatConfirmSummary').textContent =
-        `${elig.leave_type || ''} Leave · ${calc.start_date || ''} to ${calc.end_date || ''} (${elig.requested_working_days ?? ''} working day(s)) for ${elig.employee_id || state.employeeId}.`;
-      $('chatConfirmBanner').classList.remove('hidden');
+    typingRow.remove();
+    conv.messages.push({ role: 'assistant', text: res.message, response: res });
+    conv.lastResponse = res;
+    saveStoredConversations();
+    renderActiveConversation();
+    if (res.request_status === 'Approved' || res.request_status === 'Pending Approval' || res.intent === 'confirm_submission') {
+      await loadEmployeeContext();
     }
-
-    await loadOverview();
-  } catch (e) {
-    appendChatMessage('assistant', `Error: ${e.message}`);
-    resetActivityPanel('Request failed');
+  } catch (err) {
+    typingRow.remove();
+    toast(`Agent error: ${err.message}`);
   } finally {
-    $('chatSendBtn').disabled = false;
+    $('sendBtn').disabled = false;
   }
 }
 
-async function confirmChatSubmission() {
-  $('chatConfirmBanner').classList.add('hidden');
-  setActivityLoading();
+/* ==========================================================================
+   Agentic AI Activity Drawer (Phase 5 — strictly real backend trace)
+   ========================================================================== */
+
+function renderActivityDrawer(res) {
+  const body = $('drawerBody');
+  const countEl = $('activityCount');
+
+  if (!res) {
+    $('drawerMeta').textContent = 'No tool executions yet';
+    if (countEl) countEl.classList.add('hidden');
+    body.innerHTML = `
+      <div class="drawer-empty">
+        <i data-lucide="workflow"></i>
+        <p>Send a message in the AI Assistant to inspect real execution traces, intent classification, tool outputs, and grounded policy sources.</p>
+      </div>`;
+    refreshIcons();
+    return;
+  }
+
+  const trace = res.execution_trace || [];
+  const tools = Object.entries(res.tool_results || {});
+  const refs = res.policy_references || [];
+  const stepCount = trace.length || tools.length;
+
+  $('drawerMeta').textContent = `Intent: ${res.intent} · ${res.provider_mode || 'deterministic'}${res.latency_ms ? ` · ${res.latency_ms}ms` : ''}`;
+  if (countEl) {
+    countEl.textContent = String(stepCount);
+    countEl.classList.toggle('hidden', stepCount === 0);
+  }
+
+  const traceHtml = trace.length
+    ? `
+      <div>
+        <div class="trace-section-title">Execution Pipeline (${trace.length} steps)</div>
+        <div class="trace-list">
+          ${trace
+      .map(
+        (t) => `
+            <div class="trace-step">
+              <div class="trace-step-top">
+                <strong>${escapeHtml(t.step)}</strong>
+                <span class="trace-status ${escapeHtml(t.status)}">${escapeHtml(t.status)}</span>
+              </div>
+              <div class="trace-detail">${escapeHtml(t.detail || '')}</div>
+            </div>`
+      )
+      .join('')}
+        </div>
+      </div>`
+    : '';
+
+  const toolsHtml = tools.length
+    ? `
+      <div>
+        <div class="trace-section-title">Tool Results (${tools.length})</div>
+        <div class="trace-list">
+          ${tools
+      .map(
+        ([name, payload]) => `
+            <details class="tool-card" open>
+              <summary>
+                <span>${escapeHtml(name)}</span>
+                <span class="trace-status">${payload?.ok === false ? 'error' : 'executed'}</span>
+              </summary>
+              <pre>${escapeHtml(JSON.stringify(payload, null, 2))}</pre>
+            </details>`
+      )
+      .join('')}
+        </div>
+      </div>`
+    : '';
+
+  const sourcesHtml = refs.length
+    ? `
+      <div>
+        <div class="trace-section-title">Policy Sources (${refs.length})</div>
+        <div class="trace-list">
+          ${refs
+      .map(
+        (r) => `
+            <div class="source-card">
+              <div class="source-card-top">
+                <strong>${escapeHtml(r.section_name || 'Policy Section')}</strong>
+                ${r.score !== undefined ? `<span class="score-pill">${Number(r.score).toFixed(3)}</span>` : ''}
+              </div>
+              <div class="source-file">${escapeHtml(r.document_name || 'leave_policy.md')} · ${escapeHtml(r.source_reference || '')}</div>
+              <div class="source-snippet">${escapeHtml((r.content || '').slice(0, 240))}${(r.content || '').length > 240 ? '…' : ''}</div>
+            </div>`
+      )
+      .join('')}
+        </div>
+      </div>`
+    : '';
+
+  body.innerHTML =
+    traceHtml + toolsHtml + sourcesHtml ||
+    '<div class="drawer-empty"><p>No backend tool calls were required for this response.</p></div>';
+  refreshIcons();
+}
+
+/* ==========================================================================
+   Overview Dashboard (Phase 7)
+   ========================================================================== */
+
+async function loadOverview() {
+  await loadEmployeeContext();
+  const emp = state.activeEmployee;
+  if (emp) {
+    $('overviewWelcomeTitle').textContent = `Welcome back, ${emp.employee_name}`;
+    $('overviewWelcomeSub').textContent = `${emp.employee_id} · ${emp.department} · ${emp.location}`;
+  }
+
+  const entries = Object.entries(state.balances);
+  $('overviewBalances').innerHTML = entries.length
+    ? entries
+      .map(
+        ([type, days]) => `
+        <div class="stat-card">
+          <div class="stat-card-label">${escapeHtml(type)} Leave</div>
+          <div class="stat-card-value">${escapeHtml(days)} <span style="font-size:14px;font-weight:500;color:var(--text-muted)">days</span></div>
+          <div class="stat-card-sub">Available verified balance</div>
+        </div>`
+      )
+      .join('')
+    : '<div class="surface-block muted">No balance records found.</div>';
+
+  const recent = state.requests.slice(0, 4);
+  $('overviewRequests').innerHTML = recent.length
+    ? recent
+      .map(
+        (r) => `
+        <div class="list-row">
+          <div>
+            <strong>${escapeHtml(r.leave_type)} · ${escapeHtml(r.working_days)} working day(s)</strong>
+            <small>${escapeHtml(r.request_id)} · ${dateText(r.start_date)} – ${dateText(r.end_date)}</small>
+          </div>
+          ${statusBadge(r.status)}
+        </div>`
+      )
+      .join('')
+    : '<div class="muted" style="font-size:13px">No leave requests submitted yet.</div>';
+
+  // Load real monthly working days & holidays via read-only agent query
   try {
-    const res = await api('/api/leave/confirm', {
+    const calRes = await api('/api/chat', {
       method: 'POST',
-      body: JSON.stringify({ session_id: state.sessionId, confirmation: true }),
+      body: JSON.stringify({
+        message: 'How many working days in this month?',
+        session_id: `overview-cal-${state.employeeId}`,
+        employee_id: state.employeeId,
+      }),
     });
-    appendChatMessage('assistant', res.message);
-    updateActivityFromResponse(res);
-    renderToolResults(res);
-    if (res.request_status === 'Pending Approval') {
-      toast('Leave request submitted (Pending Approval)');
+    const calc = calRes.tool_results?.calculate_leave_days;
+    if (calc?.ok) {
+      $('overviewMonthLabel').textContent = `${calc.start_date} to ${calc.end_date} · ${emp?.location || ''}`;
+      const hols = calc.excluded_holidays || [];
+      const holRows = hols.length
+        ? hols
+          .map(
+            (h) => `
+            <div class="list-row">
+              <div>
+                <strong>${escapeHtml(h.name)}</strong>
+                <small>${dateText(h.date)} · Weekday holiday</small>
+              </div>
+              <span class="mono-tag">Holiday</span>
+            </div>`
+          )
+          .join('')
+        : '<div class="muted" style="font-size:12.5px">No weekday holidays remaining in this month.</div>';
+
+      $('overviewHolidays').innerHTML = `
+        <div class="list-row">
+          <div>
+            <strong>Monthly Working-Day Summary</strong>
+            <small>${calc.total_calendar_days} calendar days · ${(calc.excluded_weekends || []).length} weekend days</small>
+          </div>
+          <span class="mono-tag">${calc.working_days} working days</span>
+        </div>
+        ${holRows}`;
     }
-    await loadOverview();
-  } catch (e) {
-    appendChatMessage('assistant', `Confirmation failed: ${e.message}`);
-    resetActivityPanel('Confirmation failed');
+  } catch (_) {
+    $('overviewHolidays').innerHTML = '<div class="muted" style="font-size:13px">Calendar summary unavailable.</div>';
   }
 }
 
-async function cancelChatSubmission() {
-  $('chatConfirmBanner').classList.add('hidden');
-  await sendChatMessage('Cancel');
+/* ==========================================================================
+   Request Leave Form (Phase 8)
+   ========================================================================== */
+
+function initApplyDefaults() {
+  if (!$('applyStartDate').value) {
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const iso = tomorrow.toISOString().slice(0, 10);
+    $('applyStartDate').value = iso;
+    $('applyEndDate').value = iso;
+  }
 }
 
-/* ---------- Secondary Form & Policy Search ---------- */
+async function handleCheckEligibility(e) {
+  e.preventDefault();
+  const leaveType = $('applyLeaveType').value;
+  const startDate = $('applyStartDate').value;
+  const endDate = $('applyEndDate').value;
+  const preview = $('applyPreviewCard');
 
-async function handleLeaveForm(event) {
-  event.preventDefault();
-  const box = $('eligibilityResult');
-  box.className = 'result-box';
-  box.textContent = 'Checking eligibility…';
-  box.classList.remove('hidden');
+  $('applyCheckBtn').disabled = true;
+  preview.innerHTML = '<div class="skeleton-card"></div>';
+
   try {
     const res = await api('/api/leave/check', {
       method: 'POST',
       body: JSON.stringify({
-        session_id: state.sessionId,
         employee_id: state.employeeId,
-        leave_type: $('leaveType').value,
-        start_date: $('startDate').value,
-        end_date: $('endDate').value,
+        leave_type: leaveType,
+        start_date: startDate,
+        end_date: endDate,
+        session_id: `apply-form-${state.employeeId}`,
       }),
     });
-    const eligible = Boolean(res.eligibility?.eligible);
-    box.classList.add(eligible ? 'success' : 'warning');
-    box.innerHTML = `<strong>${eligible ? 'Eligible' : 'Not Eligible'}</strong><br>${escapeHtml(res.message)}${
-      eligible ? '<br><button class="btn-primary" id="formConfirmBtn" type="button" style="margin-top:10px">Confirm &amp; Submit Request</button>' : ''
-    }`;
-    if (eligible) {
-      $('formConfirmBtn').onclick = async () => {
-        try {
-          const conf = await api('/api/leave/confirm', {
-            method: 'POST',
-            body: JSON.stringify({
-              session_id: state.sessionId,
-              reason: $('reason').value || 'Employee leave request',
-              confirmation: true,
-            }),
-          });
-          box.className = 'result-box success';
-          box.innerHTML = `<strong>${escapeHtml(conf.request_status || 'Pending Approval')}</strong><br>${escapeHtml(conf.message)}`;
-          toast('Leave request saved as Pending Approval');
-          await loadOverview();
-        } catch (err) {
-          box.className = 'result-box error';
-          box.textContent = err.message;
-        }
-      };
-    }
-  } catch (e) {
-    box.className = 'result-box error';
-    box.textContent = e.message;
+    state.applyCheckResult = res;
+    renderApplyPreview(res);
+  } catch (err) {
+    preview.innerHTML = `<div class="muted">Eligibility check failed: ${escapeHtml(err.message)}</div>`;
+  } finally {
+    $('applyCheckBtn').disabled = false;
+    refreshIcons();
   }
 }
 
-async function searchPolicy() {
-  const q = $('policyQuery').value.trim();
-  if (!q) return;
-  $('policyResults').innerHTML = '<div class="card empty-state">Searching policy handbook…</div>';
-  try {
-    const res = await api(`/api/policy/search?q=${encodeURIComponent(q)}&top_k=5`);
-    $('policyResults').innerHTML = res.results?.length
-      ? res.results
-          .map(
-            (r) =>
-              `<article class="card policy-card">
-                <h3>${escapeHtml(r.section_name)}</h3>
-                <p>${escapeHtml(r.content)}</p>
-                <div class="policy-source">${escapeHtml(r.source_reference)} · relevance ${r.relevance_score} · backend: ${escapeHtml(res.backend)}</div>
-              </article>`
-          )
-          .join('')
-      : `<div class="card empty-state">${escapeHtml(res.message || 'No matching policy found. Please contact HR.')}</div>`;
-  } catch (e) {
-    $('policyResults').innerHTML = `<div class="card empty-state">${escapeHtml(e.message)}</div>`;
-  }
-}
+function renderApplyPreview(res) {
+  const preview = $('applyPreviewCard');
+  const elig = res.eligibility || {};
+  const calc = elig.calculation || {};
+  const hols = (calc.excluded_holidays || []).map((h) => `${h.date} (${h.name})`).join(', ') || 'None';
+  const isOk = Boolean(elig.eligible);
 
-/* ---------- Event Wiring ---------- */
-
-window.cancelRequest = cancelRequest;
-
-document.querySelectorAll('.nav-item').forEach((btn) => {
-  btn.onclick = () => showView(btn.dataset.view);
-});
-
-document.querySelectorAll('[data-go]').forEach((btn) => {
-  btn.onclick = () => showView(btn.dataset.go);
-});
-
-document.querySelectorAll('.chip-btn').forEach((btn) => {
-  btn.onclick = () => sendChatMessage(btn.dataset.prompt);
-});
-
-$('chatForm').onsubmit = (e) => {
-  e.preventDefault();
-  const val = $('chatInput').value;
-  $('chatInput').value = '';
-  sendChatMessage(val);
-};
-
-$('newSessionBtn').onclick = () => {
-  state.sessionId = `ui-${state.employeeId}-${Date.now()}`;
-  $('chatMessages').innerHTML = `
-    <div class="msg assistant">
-      <div class="msg-role">AI Leave Assistant</div>
-      <div class="msg-body">New session started for ${escapeHtml(state.employeeId)}. How can I help you today?</div>
+  preview.innerHTML = `
+    <div class="block-head">
+      <div>
+        <h3>Eligibility Preview</h3>
+        <small class="muted">${escapeHtml(elig.leave_type || '')} · ${dateText(calc.start_date)} – ${dateText(calc.end_date)}</small>
+      </div>
+      ${statusBadge(isOk ? 'Eligible' : res.request_status || 'Ineligible')}
     </div>
+    <p style="margin:0 0 14px;font-size:13.5px;color:var(--text-secondary)">${escapeHtml(res.message || elig.reason || '')}</p>
+    <div class="confirm-grid" style="padding:0 0 14px">
+      <div class="confirm-cell"><small>Working Days</small><strong>${escapeHtml(elig.requested_working_days ?? '—')}</strong></div>
+      <div class="confirm-cell"><small>Weekends Excluded</small><strong>${(calc.excluded_weekends || []).length}</strong></div>
+      <div class="confirm-cell"><small>Available Balance</small><strong>${elig.available_balance !== undefined ? `${elig.available_balance}d` : '—'}</strong></div>
+    </div>
+    <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:14px">
+      <strong>Excluded Holidays:</strong> ${escapeHtml(hols)}
+    </div>
+    ${isOk
+      ? `<button class="btn-primary" id="applySubmitConfirmBtn" type="button" style="width:100%">
+             <i data-lucide="check-circle"></i>
+             <span>Confirm &amp; Submit Leave Request</span>
+           </button>`
+      : ''
+    }
   `;
-  $('chatConfirmBanner').classList.add('hidden');
-  resetActivityPanel();
-  $('toolResultsBody').className = 'tool-results-empty';
-  $('toolResultsBody').textContent = 'Send a message to inspect real-time employee lookups, working-day breakdowns, eligibility checks, and policy citations.';
-};
 
-$('chatConfirmBtn').onclick = confirmChatSubmission;
-$('chatCancelBtn').onclick = cancelChatSubmission;
+  const submitBtn = $('applySubmitConfirmBtn');
+  if (submitBtn) {
+    submitBtn.onclick = async () => {
+      submitBtn.disabled = true;
+      try {
+        const confirmRes = await api('/api/leave/confirm', {
+          method: 'POST',
+          body: JSON.stringify({
+            employee_id: state.employeeId,
+            leave_type: $('applyLeaveType').value,
+            start_date: $('applyStartDate').value,
+            end_date: $('applyEndDate').value,
+            reason: $('applyReason').value.trim() || 'Employee leave request',
+            confirmation: true,
+            session_id: `apply-form-${state.employeeId}`,
+          }),
+        });
+        toast(confirmRes.message);
+        await loadEmployeeContext();
+        showView('history');
+      } catch (err) {
+        submitBtn.disabled = false;
+        toast(`Could not submit: ${err.message}`);
+      }
+    };
+  }
+}
 
-$('switchEmployeeBtn').onclick = () => {
-  $('employeeOptions').innerHTML = state.employees
+/* ==========================================================================
+   My Requests (Phase 9)
+   ========================================================================== */
+
+async function loadHistory() {
+  await loadEmployeeContext();
+  renderHistoryTable();
+}
+
+function renderHistoryTable() {
+  const tbody = $('historyTable');
+  const q = state.requestSearch.trim().toLowerCase();
+  const filtered = state.requests.filter((r) => {
+    const matchesStatus = state.requestFilter === 'ALL' || r.status === state.requestFilter;
+    const matchesSearch =
+      !q ||
+      String(r.request_id || '').toLowerCase().includes(q) ||
+      String(r.leave_type || '').toLowerCase().includes(q) ||
+      String(r.reason || '').toLowerCase().includes(q);
+    return matchesStatus && matchesSearch;
+  });
+
+  if (!filtered.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="muted" style="text-align:center;padding:28px">No matching leave requests found.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = filtered
     .map(
-      (e) =>
-        `<button class="employee-option" type="button" data-id="${escapeHtml(e.employee_id)}">
-          <strong>${escapeHtml(e.employee_name)}</strong>
-          <small>${escapeHtml(e.employee_id)} · ${escapeHtml(e.department)} · ${escapeHtml(e.location)}</small>
-        </button>`
+      (r) => `
+      <tr>
+        <td><span class="mono-tag">${escapeHtml(r.request_id)}</span></td>
+        <td><strong>${escapeHtml(r.leave_type)}</strong></td>
+        <td>${dateText(r.start_date)} – ${dateText(r.end_date)}</td>
+        <td>${escapeHtml(r.working_days)}d</td>
+        <td class="muted">${dateText(String(r.created_at || '').slice(0, 10))}</td>
+        <td>${statusBadge(r.status)}</td>
+        <td style="text-align:right;white-space:nowrap">
+          <button class="btn-secondary" style="padding:5px 10px;font-size:12px" type="button" data-detail="${escapeHtml(r.request_id)}">Details</button>
+          ${r.status === 'Pending Approval' || r.status === 'Approved'
+          ? `<button class="btn-danger" type="button" data-cancel="${escapeHtml(r.request_id)}" style="margin-left:6px">Cancel</button>`
+          : ''
+        }
+        </td>
+      </tr>`
     )
     .join('');
-  document.querySelectorAll('.employee-option').forEach((b) => {
-    b.onclick = () => selectEmployee(b.dataset.id);
+
+  tbody.querySelectorAll('[data-detail]').forEach((btn) => {
+    btn.onclick = () => openRequestDetail(btn.dataset.detail);
   });
-  $('employeeModal').classList.remove('hidden');
-};
 
-$('closeEmployeeModal').onclick = () => $('employeeModal').classList.add('hidden');
-$('leaveForm').onsubmit = handleLeaveForm;
-$('policySearchBtn').onclick = searchPolicy;
-$('policyQuery').onkeydown = (e) => {
-  if (e.key === 'Enter') searchPolicy();
-};
+  tbody.querySelectorAll('[data-cancel]').forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        await api(`/api/leave/cancel/${encodeURIComponent(btn.dataset.cancel)}`, {
+          method: 'POST',
+          body: JSON.stringify({ employee_id: state.employeeId }),
+        });
+        toast(`Request ${btn.dataset.cancel} cancelled.`);
+        await loadHistory();
+      } catch (err) {
+        toast(`Cancel failed: ${err.message}`);
+      }
+    };
+  });
+}
 
-const todayIso = new Date().toISOString().slice(0, 10);
-$('startDate').min = todayIso;
-$('endDate').min = todayIso;
+function openRequestDetail(requestId) {
+  const r = state.requests.find((item) => item.request_id === requestId);
+  if (!r) return;
+  $('reqDetailTitle').textContent = `${r.request_id} · ${r.leave_type} Leave`;
+  $('requestDetailBody').innerHTML = `
+    <div class="confirm-grid" style="padding:8px 0 12px">
+      <div class="confirm-cell"><small>Status</small><div>${statusBadge(r.status)}</div></div>
+      <div class="confirm-cell"><small>Working Days</small><strong>${escapeHtml(r.working_days)} day(s)</strong></div>
+      <div class="confirm-cell"><small>Submitted</small><strong>${dateText(String(r.created_at || '').slice(0, 10))}</strong></div>
+      <div class="confirm-cell"><small>Start Date</small><strong>${dateText(r.start_date)}</strong></div>
+      <div class="confirm-cell"><small>End Date</small><strong>${dateText(r.end_date)}</strong></div>
+      <div class="confirm-cell"><small>Employee ID</small><strong>${escapeHtml(r.employee_id)}</strong></div>
+    </div>
+    <div class="surface-block" style="background:var(--bg-canvas);padding:12px 14px">
+      <div class="field-label" style="margin-bottom:4px">Reason</div>
+      <div style="font-size:13px;color:var(--text-secondary)">${escapeHtml(r.reason || 'Employee leave request')}</div>
+    </div>`;
+  $('requestDetailModal').classList.remove('hidden');
+}
 
-loadHealth();
-loadEmployees();
+/* ==========================================================================
+   Policy Centre (Phase 10)
+   ========================================================================== */
+
+async function loadPolicySections() {
+  $('policyBackBtn').classList.add('hidden');
+  if (state.policySections.length) {
+    renderPolicyCategories(state.policySections);
+    return;
+  }
+  try {
+    const data = await api('/api/policy/sections');
+    state.policySections = data.sections || [];
+    renderPolicyCategories(state.policySections);
+  } catch (err) {
+    $('policyResults').innerHTML = `<div class="surface-block muted">Failed to load policies: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function renderPolicyCategories(sections) {
+  $('policyBackBtn').classList.add('hidden');
+  if (!sections.length) {
+    $('policyResults').innerHTML = '<div class="surface-block muted">No policy sections indexed.</div>';
+    return;
+  }
+  $('policyResults').innerHTML = `
+    <div class="policy-grid">
+      ${sections
+      .map(
+        (s, idx) => `
+        <article class="policy-card" data-pidx="${idx}" tabindex="0">
+          <div class="policy-card-tag">${escapeHtml(s.document_name)}</div>
+          <h3>${escapeHtml(s.section_name)}</h3>
+          <p>${escapeHtml((s.content || '').slice(0, 150))}${(s.content || '').length > 150 ? '…' : ''}</p>
+          <div class="policy-card-foot">Read full policy →</div>
+        </article>`
+      )
+      .join('')}
+    </div>`;
+
+  $('policyResults').querySelectorAll('.policy-card').forEach((card) => {
+    const open = () => renderPolicyDetail(sections[Number(card.dataset.pidx)]);
+    card.onclick = open;
+    card.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        open();
+      }
+    };
+  });
+}
+
+function renderPolicyDetail(sec) {
+  if (!sec) return;
+  $('policyBackBtn').classList.remove('hidden');
+  $('policyResults').innerHTML = `
+    <div class="policy-detail-card">
+      <div class="policy-card-tag">${escapeHtml(sec.document_name)} · ${escapeHtml(sec.source_reference)}</div>
+      <h3>${escapeHtml(sec.section_name)}</h3>
+      <div class="policy-detail-body">${escapeHtml(sec.content)}</div>
+    </div>`;
+}
+
+async function searchPolicies() {
+  const q = $('policyQuery').value.trim();
+  if (!q) {
+    renderPolicyCategories(state.policySections);
+    return;
+  }
+  $('policyBackBtn').classList.remove('hidden');
+  $('policyResults').innerHTML = '<div class="skeleton-card"></div>';
+  try {
+    const res = await api(`/api/policy/search?q=${encodeURIComponent(q)}&top_k=5`);
+    if (!res.found || !res.results?.length) {
+      $('policyResults').innerHTML = `<div class="surface-block muted">${escapeHtml(res.message || 'No matching policy sections found.')}</div>`;
+      return;
+    }
+    $('policyResults').innerHTML = `
+      <div class="list-stack">
+        ${res.results
+        .map(
+          (r) => `
+          <div class="policy-detail-card">
+            <div class="source-card-top">
+              <span class="policy-card-tag">${escapeHtml(r.document_name)} · ${escapeHtml(r.source_reference)}</span>
+              ${r.score !== undefined ? `<span class="score-pill">Score ${Number(r.score).toFixed(3)}</span>` : ''}
+            </div>
+            <h3>${escapeHtml(r.section_name)}</h3>
+            <div class="policy-detail-body">${escapeHtml(r.content)}</div>
+          </div>`
+        )
+        .join('')}
+      </div>`;
+  } catch (err) {
+    $('policyResults').innerHTML = `<div class="surface-block muted">Search failed: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+/* ==========================================================================
+   Event Wiring & Initialization
+   ========================================================================== */
+
+function bindEvents() {
+  $('collapseSidebarBtn').onclick = toggleSidebarCollapse;
+  $('mobileMenuBtn').onclick = openMobileSidebar;
+  $('mobileBackdrop').onclick = closeMobileSidebar;
+  $('newChatBtn').onclick = startNewConversation;
+
+  document.querySelectorAll('.nav-link').forEach((btn) => {
+    btn.onclick = () => showView(btn.dataset.view);
+  });
+  document.querySelectorAll('[data-go]').forEach((btn) => {
+    btn.onclick = () => showView(btn.dataset.go);
+  });
+
+  if ($('toggleActivityBtn')) $('toggleActivityBtn').onclick = () => setActivityDrawer(!state.drawerOpen);
+  $('closeActivityBtn').onclick = () => setActivityDrawer(false);
+
+  $('notifBtn').onclick = (e) => {
+    e.stopPropagation();
+    $('notifPopover').classList.toggle('hidden');
+  };
+  document.addEventListener('click', (e) => {
+    if (!$('notifPopover').contains(e.target) && e.target !== $('notifBtn')) {
+      $('notifPopover').classList.add('hidden');
+    }
+  });
+
+  $('switchEmployeeBtn').onclick = () => $('employeeModal').classList.remove('hidden');
+  $('closeEmployeeModal').onclick = () => $('employeeModal').classList.add('hidden');
+  $('closeRequestDetailModal').onclick = () => $('requestDetailModal').classList.add('hidden');
+
+  document.querySelectorAll('.suggest-btn').forEach((btn) => {
+    btn.onclick = () => sendChatMessage(btn.dataset.prompt);
+  });
+
+  const input = $('chatInput');
+  input.addEventListener('input', () => {
+    input.style.height = 'auto';
+    input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      $('chatForm').requestSubmit();
+    }
+  });
+
+  $('chatForm').onsubmit = (e) => {
+    e.preventDefault();
+    const val = input.value;
+    input.value = '';
+    input.style.height = 'auto';
+    sendChatMessage(val);
+  };
+
+  $('askHolidaysBtn').onclick = () => {
+    showView('chat');
+    sendChatMessage('Show holidays and working days for this month');
+  };
+
+  $('leaveApplyForm').onsubmit = handleCheckEligibility;
+  $('applyResetBtn').onclick = () => {
+    $('leaveApplyForm').reset();
+    initApplyDefaults();
+    $('applyPreviewCard').innerHTML = `
+      <div class="empty-preview">
+        <i data-lucide="calendar-check"></i>
+        <h3>Working-Day &amp; Eligibility Preview</h3>
+        <p class="muted">Select a leave type and date range, then click <strong>Check Eligibility</strong> to calculate working days, weekend/holiday exclusions, and balance impact.</p>
+      </div>`;
+    refreshIcons();
+  };
+
+  $('requestsSearchInput').oninput = (e) => {
+    state.requestSearch = e.target.value;
+    renderHistoryTable();
+  };
+  $('requestsFilterPills').querySelectorAll('.filter-pill').forEach((pill) => {
+    pill.onclick = () => {
+      state.requestFilter = pill.dataset.status;
+      $('requestsFilterPills').querySelectorAll('.filter-pill').forEach((p) => p.classList.toggle('active', p === pill));
+      renderHistoryTable();
+    };
+  });
+
+  $('policySearchBtn').onclick = searchPolicies;
+  $('policyBackBtn').onclick = () => {
+    $('policyQuery').value = '';
+    renderPolicyCategories(state.policySections);
+  };
+  $('policyQuery').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      searchPolicies();
+    }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+  if (localStorage.getItem('leaveSidebarCollapsed') === '1') {
+    $('workspaceRoot').classList.add('sidebar-collapsed');
+  }
+  loadStoredConversations();
+  bindEvents();
+  refreshIcons();
+
+  await Promise.all([loadHealth(), loadEmployees()]);
+
+  const existing = Object.values(state.conversations).filter((c) => c.employeeId === state.employeeId);
+  if (existing.length) {
+    state.activeSessionId = existing[existing.length - 1].id;
+    renderChatHistory();
+    renderActiveConversation();
+  } else {
+    startNewConversation();
+  }
+});

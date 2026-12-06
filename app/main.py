@@ -271,6 +271,25 @@ def policy_search_endpoint(
     )
 
 
+@app.get("/api/policy/sections")
+def policy_sections_endpoint() -> dict[str, Any]:
+    """Return all actual policy sections indexed in PolicyRAG without duplicating policy data."""
+    sections = [
+        {
+            "document_name": c.document_name,
+            "section_name": c.section_name,
+            "source_reference": c.source_reference,
+            "content": c.content,
+        }
+        for c in _agent.rag.chunks
+    ]
+    return {
+        "count": len(sections),
+        "backend": _agent.rag.backend,
+        "sections": sections,
+    }
+
+
 @app.get("/api/employees")
 def employees_endpoint() -> dict[str, Any]:
     return {"employees": list_employees()}
